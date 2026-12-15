@@ -66,6 +66,7 @@ fun GarageSwitcherSheet(
     onSelectBrand: (CameraBrand) -> Unit,
     onPairFujifilm: () -> Unit,
     onPairLumix: (serial: String?, name: String?) -> Unit,
+    onOpenLumixManualWifi: () -> Unit,
     onRunWithBle: (() -> Unit) -> Unit,
 ) {
     val context = LocalContext.current
@@ -268,9 +269,38 @@ fun GarageSwitcherSheet(
                     }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
+                        TactileSurface(
+                            onClick = {
+                                LumixHub.ble.stopNearbyScan()
+                                onSelectBrand(CameraBrand.LUMIX)
+                                onDismiss()
+                                onOpenLumixManualWifi()
+                            },
+                            cornerRadius = 14.dp,
+                            backgroundColor = OpticColors.Crimson.copy(alpha = 0.22f),
+                            borderColor = OpticColors.CrimsonBright.copy(alpha = 0.6f),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(42.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Icon(OpticIcons.Wifi, null, tint = OpticColors.CrimsonBright, modifier = Modifier.size(16.dp))
+                                Text(
+                                    text = stringResource(R.string.optic_action_manual_wifi),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = OpticColors.CrimsonBright,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
                         TactileSurface(
                             onClick = {
                                 if (scanningLumix) {
@@ -281,20 +311,24 @@ fun GarageSwitcherSheet(
                                 }
                             },
                             cornerRadius = 14.dp,
-                            backgroundColor = OpticColors.Crimson.copy(alpha = 0.16f),
-                            borderColor = OpticColors.Crimson.copy(alpha = 0.5f),
-                            modifier = Modifier.height(42.dp),
+                            backgroundColor = OpticColors.Surface,
+                            borderColor = OpticColors.BorderBright,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(42.dp),
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 14.dp),
+                                modifier = Modifier.padding(horizontal = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                Icon(OpticIcons.Bluetooth, null, tint = OpticColors.CrimsonBright, modifier = Modifier.size(16.dp))
+                                Icon(OpticIcons.Bluetooth, null, tint = OpticColors.TextSecondary, modifier = Modifier.size(16.dp))
                                 Text(
                                     text = if (scanningLumix) stringResource(R.string.optic_state_connecting) else stringResource(R.string.optic_garage_scan_lumix),
                                     style = MaterialTheme.typography.labelLarge,
-                                    color = OpticColors.CrimsonBright,
+                                    color = OpticColors.TextPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
                         }

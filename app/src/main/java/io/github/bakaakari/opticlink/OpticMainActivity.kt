@@ -304,6 +304,7 @@ private fun OpticStudioShell(
 
     var currentTab by remember { mutableStateOf(OpticTab.HUB) }
     var showGarage by remember { mutableStateOf(false) }
+    var manualLumixWifiSignal by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(activeBrand) {
         if (currentTab !in tabs) currentTab = OpticTab.HUB
@@ -464,6 +465,7 @@ private fun OpticStudioShell(
                             fujiTick = fujiTick,
                             tilt = tilt,
                             time = time,
+                            openLumixManualWifiSignal = manualLumixWifiSignal,
                             onOpenGarage = { showGarage = true },
                             onOpenGallery = { currentTab = OpticTab.GALLERY },
                             onOpenLiveView = { if (OpticTab.LIVE in tabs) currentTab = OpticTab.LIVE },
@@ -526,6 +528,10 @@ private fun OpticStudioShell(
                     OpticCoordinator.prepareWifiFor(CameraBrand.LUMIX)
                     LumixHub.bleWakeConnect(pairing = true, targetSerial = serial, targetName = name)
                 }
+            },
+            onOpenLumixManualWifi = {
+                currentTab = OpticTab.HUB
+                manualLumixWifiSignal++
             },
             onRunWithBle = onRunWithBle,
         )

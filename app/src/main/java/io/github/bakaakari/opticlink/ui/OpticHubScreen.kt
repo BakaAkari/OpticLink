@@ -23,6 +23,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -75,6 +76,7 @@ fun OpticHubScreen(
     fujiTick: Int,
     tilt: DeviceTilt,
     time: Float,
+    openLumixManualWifiSignal: Int,
     onOpenGarage: () -> Unit,
     onOpenGallery: () -> Unit,
     onOpenLiveView: () -> Unit,
@@ -98,6 +100,7 @@ fun OpticHubScreen(
         CameraBrand.LUMIX -> LumixHubBody(
             tilt = tilt,
             time = time,
+            openManualWifiSignal = openLumixManualWifiSignal,
             onOpenGarage = onOpenGarage,
             onOpenGallery = onOpenGallery,
             onOpenLiveView = onOpenLiveView,
@@ -240,6 +243,7 @@ private fun FujiHubBody(
 private fun LumixHubBody(
     tilt: DeviceTilt,
     time: Float,
+    openManualWifiSignal: Int,
     onOpenGarage: () -> Unit,
     onOpenGallery: () -> Unit,
     onOpenLiveView: () -> Unit,
@@ -255,6 +259,10 @@ private fun LumixHubBody(
     val dl by LumixHub.downloads.state.collectAsState()
 
     var showManualWifi by remember { mutableStateOf(false) }
+
+    LaunchedEffect(openManualWifiSignal) {
+        if (openManualWifiSignal > 0) showManualWifi = true
+    }
 
     val displayName = ble.deviceName
         ?: activeCam?.name
@@ -314,6 +322,13 @@ private fun LumixHubBody(
             onClick = {
                 if (wifiConnected) {
                     onOpenLiveView()
+                } else if (activeCam != null && activeCam.serial == null && !activeCam.ssid.isNullOrBlank()) {
+                    // Wi-Fi-only / manual-Wi-Fi camera (e.g. TX3-9894E1): reconnect directly without BLE
+                    val camSsid = activeCam.ssid.orEmpty()
+                    val savedPass = LumixHub.prefs.getCameraPassword(activeCam.id)
+                        ?: LumixHub.prefs.lastPassword.orEmpty()
+                    OpticCoordinator.prepareWifiFor(CameraBrand.LUMIX)
+                    LumixHub.manualWifi(camSsid, savedPass, activeCam.host)
                 } else {
                     onRunWithBle {
                         OpticCoordinator.prepareWifiFor(CameraBrand.LUMIX)
@@ -683,7 +698,7 @@ private fun ManualLumixWifiDialog(
                 OutlinedTextField(
                     value = ssid,
                     onValueChange = { ssid = it },
-                    label = { Text("SSID") },
+                    label = { Text("SSID (e.g. TX3-9894E1)") },
                     singleLine = true,
                 )
                 OutlinedTextField(

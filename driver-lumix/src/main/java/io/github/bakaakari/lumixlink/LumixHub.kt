@@ -288,18 +288,22 @@ object LumixHub {
     /** Manual Wi-Fi: blank SSID means "use the Wi-Fi the phone is already on". */
     fun manualWifi(ssid: String, password: String, host: String) = launchConnect {
         closeSession()
-        prefs.lastHost = host
-        setWifi(WifiLink.JOINING, ssid.ifBlank { "Wi-Fi" })
+        val cleanHost = host.trim().ifBlank { Prefs.DEFAULT_HOST }
+        val cleanSsid = ssid.trim()
+        prefs.lastHost = cleanHost
+        setWifi(WifiLink.JOINING, cleanSsid.ifBlank { "Wi-Fi" })
         val connector = CameraWifiConnector(appContext, log::add)
-        val net = if (ssid.isBlank()) connector.currentWifi() else {
-            prefs.lastSsid = ssid
+        val net = if (cleanSsid.isBlank()) {
+            connector.currentWifi()
+                ?: throw IllegalStateException("No active Wi-Fi — enter camera SSID & password or join camera Wi-Fi in system settings first")
+        } else {
+            prefs.lastSsid = cleanSsid
             prefs.lastPassword = password
-            connector.connect(ssid, password)
+            connector.connect(cleanSsid, password)
         }
-        openSession(host, 80, LumixUpnpBrowser.DEFAULT_PORT, net, ssid.ifBlank { null })
-        if (ssid.isNotBlank()) {
-            recordCameraHandshake(WifiCredentials(ssid, password, ssid, null), host = host, paired = true)
-        }
+        openSession(cleanHost, 80, LumixUpnpBrowser.DEFAULT_PORT, net, cleanSsid.ifBlank { prefs.lastSsid })
+        val savedSsid = cleanSsid.ifBlank { prefs.lastSsid.orEmpty().ifBlank { "LUMIX Wi-Fi" } }
+        recordCameraHandshake(WifiCredentials(savedSsid, password, savedSsid, null), host = cleanHost, paired = true)
     }
 
     private suspend fun openSession(host: String, httpPort: Int, upnpPort: Int, net: BoundCameraNetwork?, ssid: String?) {
