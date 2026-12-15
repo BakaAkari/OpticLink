@@ -61,15 +61,16 @@ object PlaceholderRenderer : MockFrameRenderer {
 }
 
 /**
- * Loopback DC-TX3 simulator: `cam.cgi`, UPnP `Server0/CDS_control`, a media server with
- * `Range`/`If-Range`, and a UDP MJPEG live view that reacts to zoom, touch AF and capture.
- * One HTTP port serves everything, so the app points both `cam.cgi` and UPnP at it.
+ * Loopback DC-TX3 simulator: `cam.cgi`, UPnP `Server0/CDS_control`, `/Lumix/Server0/ddd`,
+ * a media server with `Range`/`If-Range`, and a UDP MJPEG live view.
  */
 class MockTx3Server(
     private val renderer: MockFrameRenderer = PlaceholderRenderer,
     initialPhotos: Int = 24,
     private val accessPolls: Int = 2,
     private val fps: Int = 15,
+    private val accessMode: String = "remote",
+    private val emptyCardReturns701: Boolean = false,
     private val log: (String) -> Unit = {},
 ) {
     enum class Kind { JPG, RAW_JPG, RAW, MP4 }
@@ -98,7 +99,7 @@ class MockTx3Server(
 
     // Zoom: position 0..1 integrated over time while a rocker is held.
     @Volatile private var zoomBase = 0f
-    @Volatile private var zoomRate = 0f   // per second, signed
+    @Volatile private var zoomRate = 0f
     @Volatile private var zoomSince = 0L
 
     // Live view
@@ -210,7 +211,14 @@ class MockTx3Server(
                 val out = s.getOutputStream()
                 when {
                     req.path == "/cam.cgi" -> respondText(out, 200, camCgi(req, s.inetAddress), "text/xml")
-                    req.path == "/Server0/CDS_control" && req.method == "POST" -> respondText(out, 200, browse(String(req.body)), "text/xml; charset=\"utf-8\"")
+                    req.path == "/Lumix/Server0/ddd" -> respondText(out, 200, dddXml(), "text/xml; charset=\"utf-8\"")
+                    req.path == "/Server0/CDS_control" && req.method == "POST" -> {
+                        if (photos.isEmpty() && emptyCardReturns701) {
+                            respondText(out, 500, upnpFault701(), "text/xml; charset=\"utf-8\"")
+                        } else {
+                            respondText(out, 200, browse(String(req.body)), "text/xml; charset=\"utf-8\"")
+                        }
+                    }
                     req.path.startsWith("/media/") -> media(out, req)
                     else -> respondText(out, 404, "not found", "text/plain")
                 }
@@ -220,6 +228,22 @@ class MockTx3Server(
         }
     }
 
+    private fun dddXml(): String = """<?xml version="1.0" encoding="utf-8"?>
+<root xmlns="urn:schemas-upnp-org:device-1-0" xmlns:pana="urn:schemas-panasonic-com:pana">
+  <device>
+    <friendlyName>TX3-9894E1</friendlyName>
+    <modelNumber>DC-TX3</modelNumber>
+    <pana:X_FirmVersion>1.00</pana:X_FirmVersion>
+  </device>
+</root>"""
+
+    private fun upnpFault701(): String = """<?xml version="1.0" encoding="utf-8"?>
+<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/">
+<s:Body><s:Fault><faultcode>s:Client</faultcode><faultstring>UPnPError</faultstring>
+<detail><UPnPError xmlns="urn:schemas-upnp-org:control-1-0">
+<errorCode>701</errorCode><errorDescription>No such object</errorDescription>
+</UPnPError></detail></s:Fault></s:Body></s:Envelope>"""
+
     private fun respondText(out: OutputStream, code: Int, text: String, type: String) {
         val body = text.toByteArray(Charsets.UTF_8)
         writeHead(out, code, mapOf("Content-Type" to type, "Content-Length" to body.size.toString()))
@@ -227,7 +251,14 @@ class MockTx3Server(
     }
 
     private fun writeHead(out: OutputStream, code: Int, headers: Map<String, String>) {
-        val reason = when (code) { 200 -> "OK"; 206 -> "Partial Content"; 404 -> "Not Found"; 416 -> "Range Not Satisfiable"; else -> "Error" }
+        val reason = when (code) {
+            200 -> "OK"
+            206 -> "Partial Content"
+            404 -> "Not Found"
+            416 -> "Range Not Satisfiable"
+            500 -> "Internal Server Error"
+            else -> "Error"
+        }
         val sb = StringBuilder("HTTP/1.1 $code $reason\r\n")
         headers.forEach { (k, v) -> sb.append(k).append(": ").append(v).append("\r\n") }
         sb.append("Connection: close\r\n\r\n")
@@ -257,10 +288,15 @@ class MockTx3Server(
         commandLog += "$mode/$type/$value"
         return when (mode) {
             "accctrl" -> {
-                if (++accessCount > accessPolls) { accessGranted = true; "ok,${req.query["value2"] ?: "client"},remote,encrypted" }
-                else "ok_under_research_no_msg"
+                if (++accessCount > accessPolls) {
+                    accessGranted = true
+                    "ok,TX3-9894E1,$accessMode,encrypted"
+                } else {
+                    "ok_under_research_no_msg,TX3-9894E1,$accessMode,encrypted"
+                }
             }
             "getstate" -> ok(stateXml())
+            "get_content_info" -> ok("<total_content_number>${photos.size}</total_content_number>")
             "camcmd" -> when (value) {
                 "playmode" -> { camMode = "play"; stopStream(); ok() }
                 "recmode" -> { camMode = "rec"; ok() }
@@ -341,7 +377,6 @@ class MockTx3Server(
     private fun rawRes(p: Photo) =
         "<res protocolInfo=\"http-get:*:image/x-panasonic-rw2:DLNA.ORG_PN=CAM_RAW\" size=\"${size(p, "RAW.RW2")}\">${mediaUrl(p, "RAW.RW2")}</res>"
 
-    /** Sizes are only computed for cheap fixed-size blobs; rendered JPEGs report after first render. */
     private fun size(p: Photo, variant: String): Long = blobs["${p.id}/$variant"]?.size?.toLong() ?: when (variant) {
         "RAW.RW2" -> RAW_SIZE.toLong()
         "ORG.MP4" -> MP4_SIZE.toLong()
@@ -403,7 +438,7 @@ class MockTx3Server(
         if (range != null && range.startsWith("bytes=") && (ifRange == null || ifRange == etag)) {
             val spec = range.removePrefix("bytes=").substringBefore(',')
             val a = spec.substringBefore('-').toIntOrNull()
-            val b = spec.substringAfter('-').toIntOrNull()
+            val b = spec.substringAfter('-', "").toIntOrNull()
             if (a != null) { from = a; if (b != null) to = minOf(b, data.size - 1) }
             if (from >= data.size || from > to) {
                 writeHead(out, 416, mapOf("Content-Range" to "bytes */${data.size}", "Content-Length" to "0"))

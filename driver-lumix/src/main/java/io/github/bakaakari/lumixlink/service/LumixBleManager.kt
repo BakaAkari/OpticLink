@@ -87,6 +87,12 @@ data class WifiCredentials(
     val serial: String? = null,
 )
 
+sealed class WakeWifiResult {
+    data class Ready(val ip: String?) : WakeWifiResult()
+    data object RemoteWakeDisabled : WakeWifiResult()
+    data object Timeout : WakeWifiResult()
+}
+
 /**
  * Plain-GATT LUMIX link (no OS bonding): RPA-immune multi-camera scan, serialized operation queue,
  * MEI0 handshake, SoftAP wake + credential fetch, GPS push, clock sync and BLE shutter.
@@ -109,6 +115,7 @@ class LumixBleManager(context: Context, private val prefs: Prefs, private val lo
     private val opLock = Mutex()
     private val linkLock = Mutex()
     @Volatile private var gatt: BluetoothGatt? = null
+    @Volatile private var cachedCreds: WifiCredentials? = null
     @Volatile private var pending: CompletableDeferred<ByteArray>? = null
     @Volatile private var servicesReady: CompletableDeferred<Unit>? = null
     @Volatile private var remoteAck: CompletableDeferred<Int>? = null
@@ -120,6 +127,14 @@ class LumixBleManager(context: Context, private val prefs: Prefs, private val lo
     val isReady: Boolean get() = gatt != null && _status.value.link == BleLink.READY
     val isBusy: Boolean
         get() = _status.value.link in setOf(BleLink.SCANNING, BleLink.CONNECTING, BleLink.HANDSHAKE)
+    val currentCredentials: WifiCredentials?
+        get() = if (isReady) cachedCreds else null
+
+    fun clearError() {
+        if (_status.value.link == BleLink.ERROR) {
+            _status.update { it.copy(link = BleLink.OFF, detail = null) }
+        }
+    }
 
     fun hasPermissions(): Boolean {
         val needed = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S)
@@ -199,17 +214,17 @@ class LumixBleManager(context: Context, private val prefs: Prefs, private val lo
      * that exact camera body.
      */
     suspend fun scan(
-        timeoutMs: Long = 20_000,
+        timeoutMs: Long = 16_000,
         targetSerial: String? = null,
         targetName: String? = null,
     ): ScanHit {
-        if (!hasPermissions()) throw IOException("Bluetooth permission missing")
-        val bt = adapter ?: throw IOException("No Bluetooth adapter")
-        if (!bt.isEnabled) throw IOException("Bluetooth is off")
-        val scanner = bt.bluetoothLeScanner ?: throw IOException("BLE scanner unavailable")
+        if (!hasPermissions()) throw IOException("缺少蓝牙权限")
+        val bt = adapter ?: throw IOException("设备无蓝牙适配器")
+        if (!bt.isEnabled) throw IOException("请先开启手机蓝牙")
+        val scanner = bt.bluetoothLeScanner ?: throw IOException("BLE 扫描器不可用")
         val wantSerial = MultiCameraPolicy.normalizeSerial(targetSerial)
         val wantName = targetName?.trim()?.takeIf { it.isNotEmpty() }
-        setLink(BleLink.SCANNING)
+        setLink(BleLink.SCANNING, "正在搜索 Lumix 蓝牙广播…")
         log("BLE scan (uuid 054ac620 | mfr 0x003A${wantSerial?.let { " | target=$it" } ?: ""})")
         val filters = listOf(
             ScanFilter.Builder().setServiceUuid(ParcelUuid(LumixBleProtocol.SERVICE_SESSION)).build(),
@@ -232,7 +247,6 @@ class LumixBleManager(context: Context, private val prefs: Prefs, private val lo
                         val adSerial = MultiCameraPolicy.normalizeSerial(ad?.serial)
 
                         if (wantSerial != null && adSerial != null && adSerial != wantSerial) {
-                            // Still inform hub in case auto-switch wants to react when idle
                             LumixHub.onNearbyCameraObserved(name, adSerial, ad?.state)
                             return
                         }
@@ -266,9 +280,9 @@ class LumixBleManager(context: Context, private val prefs: Prefs, private val lo
                 }
                 scanner.startScan(filters, settings, cb)
                 // Some Qualcomm/ColorOS controllers silently drop empty manufacturer-data filters:
-                // widen to unfiltered software matching after 3.5s if no hardware hit arrived yet.
+                // widen to unfiltered software matching after 3.0s if no hardware hit arrived yet.
                 fallbackJob = scope.launch {
-                    delay(3500)
+                    delay(3000)
                     if (cont.isActive && !widened) {
                         widened = true
                         log("BLE widening scan (software filter)")
@@ -280,7 +294,7 @@ class LumixBleManager(context: Context, private val prefs: Prefs, private val lo
         }
         if (hit == null) {
             setLink(BleLink.ERROR, "not found")
-            throw IOException("No LUMIX camera advertising nearby")
+            throw IOException("未发现附近 Lumix 蓝牙广播，请确认相机已打开「设置 → 蓝牙 → 配对」且未开启 Wi-Fi 菜单")
         }
         val cleanSerial = MultiCameraPolicy.normalizeSerial(hit.advert?.serial)
         log("BLE found ${hit.name ?: "?"} ${hit.device.address} state=${hit.advert?.state} serial=$cleanSerial")
@@ -299,10 +313,20 @@ class LumixBleManager(context: Context, private val prefs: Prefs, private val lo
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                 pending?.completeExceptionally(IOException("disconnected"))
                 servicesReady?.completeExceptionally(IOException("disconnected ($status)"))
-                if (gatt == g) gatt = null
+                if (gatt == g) {
+                    gatt = null
+                    cachedCreds = null
+                }
                 g.close()
                 stopLocation()
-                _status.update { it.copy(link = BleLink.OFF, detail = "disconnected", remoteActive = false, gpsPushing = false) }
+                _status.update {
+                    it.copy(
+                        link = BleLink.OFF,
+                        detail = null,
+                        remoteActive = false,
+                        gpsPushing = false,
+                    )
+                }
             }
         }
 
@@ -407,7 +431,7 @@ class LumixBleManager(context: Context, private val prefs: Prefs, private val lo
 
     suspend fun connect(device: BluetoothDevice) {
         disconnect()
-        setLink(BleLink.CONNECTING)
+        setLink(BleLink.CONNECTING, "正在建立蓝牙 GATT 连接…")
         val ready = CompletableDeferred<Unit>()
         servicesReady = ready
         log("GATT connect ${device.address}")
@@ -416,15 +440,15 @@ class LumixBleManager(context: Context, private val prefs: Prefs, private val lo
             withTimeout(20_000) { ready.await() }
         } catch (e: Exception) {
             disconnect()
-            setLink(BleLink.ERROR, "connect failed")
-            throw IOException("GATT connect failed: ${e.message}")
+            setLink(BleLink.ERROR, "蓝牙连接失败：${e.message}")
+            throw IOException("蓝牙 GATT 连接失败: ${e.message}")
         }
         runCatching { op("mtu") { it.requestMtu(247) } }
     }
 
     /** CCCDs → MEI0 id → device name → challenge → SSID → password. */
     suspend fun handshake(): WifiCredentials {
-        setLink(BleLink.HANDSHAKE)
+        setLink(BleLink.HANDSHAKE, "正在完成 MEI0 握手与密钥同步…")
         for (u in LumixBleProtocol.NOTIFY_CHARS) enableNotify(u)
         val seed = prefs.clientSeed
         write(LumixBleProtocol.CHAR_CLIENT_ID, LumixBleProtocol.clientId(seed))
@@ -434,39 +458,67 @@ class LumixBleManager(context: Context, private val prefs: Prefs, private val lo
         val password = LumixBleProtocol.decodePassword(read(LumixBleProtocol.CHAR_AP_PASSWORD), key)
         log("BLE handshake ok: ssid=$ssid password=${"•".repeat(password.length)}")
         prefs.lastSsid = ssid
-        prefs.lastPassword = password
+        if (password.isNotEmpty()) prefs.lastPassword = password
         _status.update { it.copy(link = BleLink.READY, detail = null, ssid = ssid) }
         val st = _status.value
         val creds = WifiCredentials(ssid, password, st.deviceName, st.serial)
-        LumixHub.recordCameraHandshake(creds, host = prefs.lastHost, paired = false)
+        cachedCreds = creds
+        LumixHub.recordCameraHandshake(creds, host = prefs.lastHost, paired = true)
         scope.launch { runCatching { syncClock() }; startLocation() }
         return creds
     }
 
-    /** Scan → connect → handshake, serialized so two buttons cannot race each other. */
+    /**
+     * Idempotent scan → connect → handshake, serialized so rapid button taps can never overwrite
+     * an active `BleLink.READY` session with a timed-out second scan (verified on DC-TX3).
+     */
     suspend fun link(targetSerial: String? = null, targetName: String? = null): WifiCredentials = linkLock.withLock {
+        val cur = _status.value
+        val existing = cachedCreds
+        if (existing != null && shouldReuseActiveLink(isReady, cur.serial, cur.deviceName, targetSerial, targetName)) {
+            log("BLE already ready (${cur.deviceName ?: existing.ssid}), reusing active GATT")
+            return@withLock existing
+        }
         val hit = scan(targetSerial = targetSerial, targetName = targetName)
         connect(hit.device)
         handshake()
     }
 
-    /** Asks the camera to raise its SoftAP: mode 0x03 reconnect/remote wake, 0x05 initial pairing. */
-    suspend fun wakeWifi(pairing: Boolean): String? {
+    /**
+     * Asks the camera to raise its SoftAP: mode 0x03 reconnect/remote wake, 0x05 initial pairing.
+     * Explicitly classifies `0x01` (`cannot remote wake-up`) so callers keep the live BLE session
+     * instead of failing into a 45s Wi-Fi timeout.
+     */
+    suspend fun wakeWifi(pairing: Boolean): WakeWifiResult {
+        if (!isReady) return WakeWifiResult.Timeout
         val st = CompletableDeferred<Int>()
         connectStatus = st
-        write(LumixBleProtocol.CHAR_WIFI_MODE, byteArrayOf(LumixBleProtocol.WIFI_MODE_SOFTAP))
-        write(
-            LumixBleProtocol.CHAR_CONNECT_MODE,
-            byteArrayOf(if (pairing) LumixBleProtocol.CONNECT_MODE_PAIRING else LumixBleProtocol.CONNECT_MODE_RECONNECT),
-        )
-        val code = withTimeoutOrNull(6000) { st.await() }
-        connectStatus = null
-        if (code == 1) log("Camera reports: cannot remote wake-up (0x01)")
-        val ip = if (has(LumixBleProtocol.CHAR_CAMERA_IP)) runCatching {
-            LumixBleProtocol.decodeIp(read(LumixBleProtocol.CHAR_CAMERA_IP))
-        }.getOrNull()?.takeIf { it.matches(Regex("\\d+\\.\\d+\\.\\d+\\.\\d+")) } else null
-        _status.update { it.copy(cameraIp = ip) }
-        return ip
+        try {
+            write(LumixBleProtocol.CHAR_WIFI_MODE, byteArrayOf(LumixBleProtocol.WIFI_MODE_SOFTAP))
+            // Only send CONNECT_MODE if the camera hasn't already rejected remote wake-up.
+            if (!st.isCompleted) {
+                write(
+                    LumixBleProtocol.CHAR_CONNECT_MODE,
+                    byteArrayOf(if (pairing) LumixBleProtocol.CONNECT_MODE_PAIRING else LumixBleProtocol.CONNECT_MODE_RECONNECT),
+                )
+            }
+            val code = withTimeoutOrNull(6000) { st.await() }
+            if (code == 1) {
+                log("Camera reports: cannot remote wake-up (0x01)")
+                return WakeWifiResult.RemoteWakeDisabled
+            }
+            if (code == null) {
+                log("Camera wakeWifi timed out waiting for CHAR_CONNECT_STATUS")
+                return WakeWifiResult.Timeout
+            }
+            val ip = if (has(LumixBleProtocol.CHAR_CAMERA_IP)) runCatching {
+                LumixBleProtocol.decodeIp(read(LumixBleProtocol.CHAR_CAMERA_IP))
+            }.getOrNull()?.takeIf { it.matches(Regex("\\d+\\.\\d+\\.\\d+\\.\\d+")) && it != "0.0.0.0" } else null
+            _status.update { it.copy(cameraIp = ip) }
+            return WakeWifiResult.Ready(ip)
+        } finally {
+            connectStatus = null
+        }
     }
 
     fun disconnect() {
@@ -475,8 +527,9 @@ class LumixBleManager(context: Context, private val prefs: Prefs, private val lo
             runCatching { it.close() }
         }
         gatt = null
+        cachedCreds = null
         stopLocation()
-        _status.update { it.copy(link = BleLink.OFF, remoteActive = false, gpsPushing = false) }
+        _status.update { it.copy(link = BleLink.OFF, detail = null, remoteActive = false, gpsPushing = false) }
     }
 
     // ---- Notifications -------------------------------------------------------------------
@@ -594,4 +647,31 @@ class LumixBleManager(context: Context, private val prefs: Prefs, private val lo
     }
 
     private fun UUID.short() = toString().substring(0, 8)
+
+    companion object {
+        /**
+         * Pure policy deciding whether an active `BleLink.READY` GATT connection should be reused
+         * instead of tearing down and rescanning (prevents double-tap scan timeouts on DC-TX3).
+         */
+        fun shouldReuseActiveLink(
+            isReady: Boolean,
+            currentSerial: String?,
+            currentName: String?,
+            targetSerial: String?,
+            targetName: String?,
+        ): Boolean {
+            if (!isReady) return false
+            val wantSerial = MultiCameraPolicy.normalizeSerial(targetSerial)
+            val curSerial = MultiCameraPolicy.normalizeSerial(currentSerial)
+            if (wantSerial != null && curSerial != null && wantSerial != curSerial) return false
+            val wantName = targetName?.trim()?.takeIf { it.isNotEmpty() }
+            val curName = currentName?.trim()?.takeIf { it.isNotEmpty() }
+            if (wantSerial == null && wantName != null && curName != null &&
+                !curName.equals(wantName, ignoreCase = true)
+            ) {
+                return false
+            }
+            return true
+        }
+    }
 }

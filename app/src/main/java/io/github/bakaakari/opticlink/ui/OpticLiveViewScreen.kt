@@ -54,8 +54,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import io.github.bakaakari.lumixlink.CameraSession
 import io.github.bakaakari.lumixlink.LumixHub
-import io.github.bakaakari.lumixlink.protocol.LumixLiveViewReceiver
 import io.github.bakaakari.lumixlink.protocol.LatestFrameSlot
+import io.github.bakaakari.lumixlink.protocol.LumixLiveViewReceiver
 import io.github.bakaakari.lumixlink.protocol.LumixWifiClient
 import io.github.bakaakari.lumixlink.ui.ExposureHistogram
 import io.github.bakaakari.opticlink.OpticCoordinator
@@ -84,6 +84,7 @@ import kotlinx.coroutines.withContext
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun OpticLiveViewScreen(
+    onOpenLumixManualWifi: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalBrandPalette.current
@@ -165,7 +166,6 @@ fun OpticLiveViewScreen(
             .padding(horizontal = 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        // Viewfinder Viewport (weight 1f keeps strict zero vertical scroll)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -215,7 +215,7 @@ fun OpticLiveViewScreen(
                             text = stringResource(R.string.optic_action_connect_wifi),
                             onClick = {
                                 OpticCoordinator.prepareWifiFor(CameraBrand.LUMIX)
-                                LumixHub.bleWakeConnect(pairing = LumixHub.cameras.value.isEmpty())
+                                LumixHub.connectWifi(onNeedManualOrQr = onOpenLumixManualWifi)
                             },
                             height = 44.dp,
                             modifier = Modifier.fillMaxWidth(0.6f),
@@ -231,7 +231,6 @@ fun OpticLiveViewScreen(
                 }
             }
 
-            // Touch AF reticle
             afPoint?.let { pt ->
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     val cx = pt.x * size.width
@@ -246,7 +245,6 @@ fun OpticLiveViewScreen(
                 }
             }
 
-            // Top HUD bar inside viewfinder
             Row(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
@@ -286,7 +284,6 @@ fun OpticLiveViewScreen(
             }
         }
 
-        // Tactile 15x Focal Zoom Wheel
         FocalDialWheel(
             focalMm = focalMm,
             onDragZoom = { cmd ->
@@ -303,7 +300,6 @@ fun OpticLiveViewScreen(
             onEstimateFocal = { focalMm = it },
         )
 
-        // Compact Shutter & Record Control Deck
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -328,7 +324,6 @@ fun OpticLiveViewScreen(
                 )
             }
 
-            // Capture Shutter
             TactileSurface(
                 onClick = {
                     view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
@@ -348,7 +343,6 @@ fun OpticLiveViewScreen(
                 )
             }
 
-            // Video Rec
             TactileSurface(
                 onClick = {
                     view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)

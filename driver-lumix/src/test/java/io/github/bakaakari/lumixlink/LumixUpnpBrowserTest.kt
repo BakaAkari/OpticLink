@@ -3,6 +3,7 @@ package io.github.bakaakari.lumixlink
 import io.github.bakaakari.lumixlink.protocol.LumixUpnpBrowser
 import io.github.bakaakari.lumixlink.protocol.MediaKind
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -66,6 +67,34 @@ class LumixUpnpBrowserTest {
         assertEquals(0, r.totalMatches)
     }
 
+    @Test fun parsesDeviceDescriptionXml() {
+        val ddd = """<?xml version="1.0" encoding="utf-8"?>
+<root xmlns="urn:schemas-upnp-org:device-1-0" xmlns:pana="urn:schemas-panasonic-com:pana">
+  <device>
+    <friendlyName>TX3-9894E1</friendlyName>
+    <modelNumber>DC-TX3</modelNumber>
+    <pana:X_FirmVersion>1.00</pana:X_FirmVersion>
+  </device>
+</root>"""
+        val desc = LumixUpnpBrowser.parseDeviceDescription(ddd)
+        assertNotNull(desc)
+        assertEquals("DC-TX3", desc!!.modelNumber)
+        assertEquals("TX3-9894E1", desc.friendlyName)
+        assertEquals("1.00", desc.firmVersion)
+        assertNull(LumixUpnpBrowser.parseDeviceDescription("<root/>"))
+    }
+
+    @Test fun parsesUpnpSoapFault701() {
+        val fault = """<?xml version="1.0" encoding="utf-8"?>
+<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/">
+<s:Body><s:Fault><faultcode>s:Client</faultcode><faultstring>UPnPError</faultstring>
+<detail><UPnPError xmlns="urn:schemas-upnp-org:control-1-0">
+<errorCode>701</errorCode><errorDescription>No such object</errorDescription>
+</UPnPError></detail></s:Fault></s:Body></s:Envelope>"""
+        assertEquals(701, LumixUpnpBrowser.parseUpnpErrorCode(fault))
+        assertNull(LumixUpnpBrowser.parseUpnpErrorCode("<ok/>"))
+    }
+
     @Test fun tailFirstPagination() {
         assertEquals(87 until 137, LumixUpnpBrowser.pageRange(137, 0, 50))
         assertEquals(37 until 87, LumixUpnpBrowser.pageRange(137, 1, 50))
@@ -78,7 +107,6 @@ class LumixUpnpBrowserTest {
         assertEquals(3, LumixUpnpBrowser.pageCount(137))
         assertEquals(1, LumixUpnpBrowser.pageCount(50))
         assertEquals(0, LumixUpnpBrowser.pageCount(0))
-        // Pages cover every index exactly once.
         val covered = (0 until LumixUpnpBrowser.pageCount(137)).flatMap { LumixUpnpBrowser.pageRange(137, it)!!.toList() }
         assertEquals((0 until 137).toSet(), covered.toSet())
         assertEquals(137, covered.size)

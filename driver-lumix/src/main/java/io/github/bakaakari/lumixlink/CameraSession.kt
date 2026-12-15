@@ -33,17 +33,31 @@ class CameraSession(
     private val modeLock = Mutex()
     private var keepAliveJob: Job? = null
 
-    /** Switches play/rec only when needed; leaving rec always stops the stream first. */
+    /**
+     * Switches play/rec only when needed; leaving rec always stops the stream first.
+     * Retries when the camera returns `err_busy` during rapid mode transitions (verified on DC-TX3).
+     */
     suspend fun ensureMode(target: String) = modeLock.withLock {
         if (mode == target) return@withLock
         if (target == "play") runCatching { client.stopStream() }
-        val r = if (target == "play") client.playMode() else client.recMode()
-        if (r.ok) mode = target
-        // Let the camera settle before the next request; it rejects commands mid-switch.
-        delay(600)
+        repeat(3) { attempt ->
+            val r = if (target == "play") client.playMode() else client.recMode()
+            if (r.ok) {
+                mode = target
+                // Let the camera settle before the next request; it rejects commands mid-switch.
+                delay(500)
+                return@withLock
+            }
+            if (r.result == "err_busy" && attempt < 2) {
+                log("Mode switch → $target returned err_busy (retry ${attempt + 1})")
+                delay(900)
+            } else {
+                return@withLock
+            }
+        }
     }
 
-    /** Independent 1 Hz keep-alive; [onLost] after 5 consecutive failures. */
+    /** Independent ~0.8 Hz keep-alive via plain `mode=getstate`; [onLost] after 5 consecutive misses. */
     fun startKeepAlive(scope: CoroutineScope, onState: (CamState) -> Unit, onLost: () -> Unit) {
         keepAliveJob?.cancel()
         keepAliveJob = scope.launch {
@@ -59,7 +73,7 @@ class CameraSession(
                     onLost()
                     break
                 }
-                delay(1000)
+                delay(1200)
             }
         }
     }

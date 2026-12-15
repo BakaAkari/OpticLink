@@ -150,7 +150,6 @@ private fun FujiHubBody(
             .padding(horizontal = 20.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        // Hero Camera Showcase Card (weight 1f keeps strictly single-screen, zero vertical scroll)
         HeroCameraCard(
             title = prefs.cameraName.ifBlank { "FUJIFILM" },
             specLine = profile.specLabel,
@@ -182,7 +181,6 @@ private fun FujiHubBody(
             )
         }
 
-        // Primary action deck
         OpticActionButton(
             text = when {
                 !hasCamera -> stringResource(R.string.optic_garage_add_fuji)
@@ -257,81 +255,153 @@ private fun LumixHubBody(
     val palette = LocalBrandPalette.current
     val ble by LumixHub.ble.status.collectAsState()
     val wifi by LumixHub.wifi.collectAsState()
-    val cameras by LumixHub.cameras.collectAsState()
+    val wifiHint by LumixHub.activeCameraWifiHint.collectAsState()
     val activeCam = LumixHub.activeCamera
     val dl by LumixHub.downloads.state.collectAsState()
 
     var showManualWifi by remember { mutableStateOf(false) }
 
+    LaunchedEffect(Unit) {
+        LumixHub.refreshDetectedCameraWifi()
+    }
+
     LaunchedEffect(openManualWifiSignal) {
         if (openManualWifiSignal > 0) showManualWifi = true
     }
 
-    val displayName = ble.deviceName
+    val displayName = wifi.ssid
+        ?: ble.deviceName
         ?: activeCam?.name
-        ?: wifi.ssid
         ?: "LUMIX"
-    val spec = LumixCameraModel.identify(displayName)
+    val spec = LumixCameraModel.identify(wifi.modelNumber ?: displayName)
+    val specLine = when {
+        !wifi.modelNumber.isNullOrBlank() -> buildString {
+            append(wifi.modelNumber)
+            wifi.firmVersion?.let { append(" · FW $it") }
+            spec?.let { append(" · ${it.sensorLabel}") }
+        }
+        spec != null -> "${spec.sensorLabel} · ${spec.mountOrLens}"
+        else -> "PANASONIC · LUMIX"
+    }
+
     val wifiConnected = wifi.link == WifiLink.CONNECTED
+    val wifiLinking = wifi.link in setOf(WifiLink.JOINING, WifiLink.PAIRING)
     val bleReady = ble.link == BleLink.READY
-    val linking = wifi.link in setOf(WifiLink.JOINING, WifiLink.PAIRING) ||
-        ble.link in setOf(BleLink.SCANNING, BleLink.CONNECTING, BleLink.HANDSHAKE)
+    val bleLinking = ble.link in setOf(BleLink.SCANNING, BleLink.CONNECTING, BleLink.HANDSHAKE)
+
+    val liveBannerText = when {
+        wifiLinking -> wifi.step ?: stringResource(R.string.optic_state_connecting)
+        bleLinking -> ble.detail ?: stringResource(R.string.optic_state_connecting)
+        else -> null
+    }
+    val errorBannerText = when {
+        wifi.link == WifiLink.ERROR && !wifi.detail.isNullOrBlank() -> wifi.detail
+        ble.link == BleLink.ERROR && !ble.detail.isNullOrBlank() -> {
+            if (ble.detail.equals("not found", ignoreCase = true)) {
+                stringResource(R.string.optic_lumix_not_found)
+            } else {
+                ble.detail
+            }
+        }
+        else -> null
+    }
 
     Column(
         modifier = modifier
             .fillMaxSize()
             .padding(horizontal = 20.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         HeroCameraCard(
             title = displayName,
-            specLine = spec?.let { "${it.sensorLabel} · ${it.mountOrLens}" } ?: "PANASONIC · LUMIX",
+            specLine = specLine,
             heroDrawable = io.github.bakaakari.lumixlink.R.drawable.art_tx3_hero,
             linked = wifiConnected || bleReady,
             tilt = tilt,
             time = time,
             onTapHeader = onOpenGarage,
             telemetryChips = buildList {
-                add(if (wifiConnected) "WIFI CGI" else if (bleReady) "BLE READY" else "STANDBY")
+                when {
+                    wifiConnected -> add("WIFI CGI")
+                    wifiLinking -> add("WIFI...")
+                    bleReady -> add("BLE READY")
+                    bleLinking -> add("BLE...")
+                    else -> add("STANDBY")
+                }
+                if (wifiConnected && bleReady) add("BLE")
                 wifi.battery?.let { add("BAT $it") }
                 wifi.remain?.let { add("$it REM") }
                 wifi.focalMm?.let { add("${it}mm") }
                 if (ble.gpsPushing) add("GPS")
+                else if (ble.clockSyncedAt != null && !wifiConnected) add("CLK OK")
             },
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f),
         )
 
-        if (dl.active) {
-            SdImportInlineBar(
-                filename = dl.name ?: "Transferring",
-                index = (dl.index + 1).coerceAtMost(dl.count.coerceAtLeast(1)),
-                total = dl.count.coerceAtLeast(1),
-                progress = dl.fraction.coerceIn(0f, 1f),
-                speedLabel = "${dl.done}/${dl.count}",
-                onCancel = { LumixHub.cancelActiveTransfer() },
-            )
+        // Compact live status / error / detected-Wi-Fi banner (zero vertical scroll preserved)
+        when {
+            dl.active -> {
+                SdImportInlineBar(
+                    filename = dl.name ?: "Transferring",
+                    index = (dl.index + 1).coerceAtMost(dl.count.coerceAtLeast(1)),
+                    total = dl.count.coerceAtLeast(1),
+                    progress = dl.fraction.coerceIn(0f, 1f),
+                    speedLabel = "${dl.done}/${dl.count}",
+                    onCancel = { LumixHub.cancelActiveTransfer() },
+                )
+            }
+            liveBannerText != null -> {
+                LinkFeedbackBanner(
+                    text = liveBannerText,
+                    accent = OpticColors.Amber,
+                    actionLabel = stringResource(R.string.optic_action_cancel),
+                    onAction = { LumixHub.cancelConnect() },
+                )
+            }
+            errorBannerText != null -> {
+                LinkFeedbackBanner(
+                    text = errorBannerText,
+                    accent = OpticColors.CrimsonBright,
+                    actionLabel = "✕",
+                    onAction = {
+                        LumixHub.clearWifiError()
+                        LumixHub.ble.clearError()
+                    },
+                )
+            }
+            !wifiConnected && wifiHint != null -> {
+                LinkFeedbackBanner(
+                    text = stringResource(R.string.optic_lumix_wifi_detected_banner, wifiHint!!.displayName),
+                    accent = OpticColors.Emerald,
+                    actionLabel = null,
+                    onAction = {},
+                )
+            }
         }
 
+        // Primary Wi-Fi Track button
         OpticActionButton(
             text = when {
                 wifiConnected -> stringResource(R.string.optic_action_live_view)
-                linking -> stringResource(R.string.optic_state_connecting)
+                wifiLinking -> stringResource(R.string.optic_action_cancel_link)
+                wifiHint != null -> stringResource(R.string.optic_action_connect_detected, wifiHint!!.displayName)
                 else -> stringResource(R.string.optic_action_connect_wifi)
             },
-            icon = if (wifiConnected) OpticIcons.Viewfinder else OpticIcons.Wifi,
-            enabled = !linking,
+            icon = when {
+                wifiConnected -> OpticIcons.Viewfinder
+                wifiLinking -> OpticIcons.Close
+                else -> OpticIcons.Wifi
+            },
             onClick = {
-                if (wifiConnected) {
-                    onOpenLiveView()
-                } else {
-                    OpticCoordinator.prepareWifiFor(CameraBrand.LUMIX)
-                    LumixHub.smartWifiConnect {
-                        onRunWithBle {
-                            OpticCoordinator.prepareWifiFor(CameraBrand.LUMIX)
-                            LumixHub.bleWakeConnect(pairing = cameras.isEmpty())
-                        }
+                when {
+                    wifiConnected -> onOpenLiveView()
+                    wifiLinking -> LumixHub.cancelConnect()
+                    else -> {
+                        LumixHub.clearWifiError()
+                        OpticCoordinator.prepareWifiFor(CameraBrand.LUMIX)
+                        LumixHub.connectWifi(onNeedManualOrQr = { showManualWifi = true })
                     }
                 }
             },
@@ -339,39 +409,75 @@ private fun LumixHubBody(
             time = time,
         )
 
+        // Decoupled secondary deck:
+        // Offline: [Scan QR] [BLE Link / Drop BLE] [Manual Wi-Fi]
+        // Connected: [Disconnect] [Import SD] [Power Off]
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            SecondaryTile(
-                icon = OpticIcons.Bluetooth,
-                label = if (wifiConnected || bleReady) stringResource(R.string.optic_action_disconnect) else stringResource(R.string.optic_action_ble_link),
-                accent = if (bleReady || wifiConnected) palette.primary else OpticColors.TextSecondary,
-                onClick = {
-                    if (wifiConnected || bleReady) {
-                        LumixHub.disconnectAll()
-                    } else {
-                        onRunWithBle { LumixHub.bleOnly() }
-                    }
-                },
-                modifier = Modifier.weight(1f),
-            )
-            SecondaryTile(
-                icon = OpticIcons.SdCard,
-                label = stringResource(R.string.optic_action_import_sd),
-                accent = OpticColors.Amber,
-                onClick = onImportSdCard,
-                modifier = Modifier.weight(1f),
-            )
-            SecondaryTile(
-                icon = if (wifiConnected) OpticIcons.Power else OpticIcons.Wifi,
-                label = if (wifiConnected) stringResource(R.string.optic_action_power_off) else stringResource(R.string.optic_action_manual_wifi),
-                accent = if (wifiConnected) OpticColors.CrimsonBright else OpticColors.TextPrimary,
-                onClick = {
-                    if (wifiConnected) LumixHub.powerOffCamera() else showManualWifi = true
-                },
-                modifier = Modifier.weight(1f),
-            )
+            if (wifiConnected) {
+                SecondaryTile(
+                    icon = OpticIcons.Close,
+                    label = stringResource(R.string.optic_action_disconnect),
+                    accent = palette.primary,
+                    onClick = { LumixHub.disconnectAll() },
+                    modifier = Modifier.weight(1f),
+                )
+                SecondaryTile(
+                    icon = OpticIcons.SdCard,
+                    label = stringResource(R.string.optic_action_import_sd),
+                    accent = OpticColors.Amber,
+                    onClick = onImportSdCard,
+                    modifier = Modifier.weight(1f),
+                )
+                SecondaryTile(
+                    icon = OpticIcons.Power,
+                    label = stringResource(R.string.optic_action_power_off),
+                    accent = OpticColors.CrimsonBright,
+                    onClick = { LumixHub.powerOffCamera() },
+                    modifier = Modifier.weight(1f),
+                )
+            } else {
+                SecondaryTile(
+                    icon = OpticIcons.QrCode,
+                    label = stringResource(R.string.optic_action_scan_qr),
+                    accent = OpticColors.CrimsonBright,
+                    onClick = onScanQr,
+                    modifier = Modifier.weight(1f),
+                )
+                SecondaryTile(
+                    icon = OpticIcons.Bluetooth,
+                    label = when {
+                        bleReady -> stringResource(R.string.optic_action_ble_disconnect)
+                        bleLinking -> stringResource(R.string.optic_action_ble_connecting)
+                        else -> stringResource(R.string.optic_action_ble_link)
+                    },
+                    accent = when {
+                        bleReady -> OpticColors.Emerald
+                        bleLinking -> OpticColors.Amber
+                        else -> OpticColors.TextSecondary
+                    },
+                    onClick = {
+                        when {
+                            bleReady -> LumixHub.disconnectBleOnly()
+                            bleLinking -> LumixHub.cancelConnect()
+                            else -> onRunWithBle {
+                                LumixHub.ble.clearError()
+                                LumixHub.bleOnly()
+                            }
+                        }
+                    },
+                    modifier = Modifier.weight(1f),
+                )
+                SecondaryTile(
+                    icon = OpticIcons.Wifi,
+                    label = stringResource(R.string.optic_action_manual_wifi),
+                    accent = OpticColors.TextPrimary,
+                    onClick = { showManualWifi = true },
+                    modifier = Modifier.weight(1f),
+                )
+            }
         }
     }
 
@@ -388,6 +494,55 @@ private fun LumixHubBody(
                 LumixHub.manualWifi(ssid, pass, host)
             },
         )
+    }
+}
+
+@Composable
+private fun LinkFeedbackBanner(
+    text: String,
+    accent: Color,
+    actionLabel: String?,
+    onAction: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(accent.copy(alpha = 0.12f))
+            .border(0.8.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(7.dp)
+                .clip(CircleShape)
+                .background(accent),
+        )
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall,
+            color = OpticColors.TextPrimary,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        if (actionLabel != null) {
+            TactileSurface(
+                onClick = onAction,
+                cornerRadius = 8.dp,
+                backgroundColor = accent.copy(alpha = 0.18f),
+                modifier = Modifier.height(24.dp),
+            ) {
+                Text(
+                    text = actionLabel,
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = accent,
+                    modifier = Modifier.padding(horizontal = 8.dp),
+                )
+            }
+        }
     }
 }
 
@@ -687,9 +842,15 @@ private fun ManualLumixWifiDialog(
     onScanQr: () -> Unit,
     onConnect: (ssid: String, password: String, host: String) -> Unit,
 ) {
-    var ssid by remember { mutableStateOf(LumixHub.prefs.lastSsid.orEmpty()) }
-    var password by remember { mutableStateOf(LumixHub.prefs.lastPassword.orEmpty()) }
-    var host by remember { mutableStateOf(LumixHub.prefs.lastHost) }
+    val activeCam = LumixHub.activeCamera
+    val initialSsid = activeCam?.ssid ?: LumixHub.prefs.lastSsid.orEmpty()
+    val initialPass = activeCam?.let { LumixHub.prefs.getCameraPassword(it.id) }
+        ?: LumixHub.prefs.lastPassword.orEmpty()
+    val initialHost = activeCam?.host ?: LumixHub.prefs.lastHost
+
+    var ssid by remember { mutableStateOf(initialSsid) }
+    var password by remember { mutableStateOf(initialPass) }
+    var host by remember { mutableStateOf(initialHost) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -728,10 +889,20 @@ private fun ManualLumixWifiDialog(
                         )
                     }
                 }
+                Text(
+                    text = stringResource(R.string.optic_lumix_manual_guide_wifi),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = OpticColors.TextSecondary,
+                )
+                Text(
+                    text = stringResource(R.string.optic_lumix_manual_guide_ble),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = OpticColors.TextMuted,
+                )
                 OutlinedTextField(
                     value = ssid,
                     onValueChange = { ssid = it },
-                    label = { Text("SSID (e.g. TX3-9894E1)") },
+                    label = { Text("SSID (留空=当前系统 Wi-Fi)") },
                     singleLine = true,
                 )
                 OutlinedTextField(

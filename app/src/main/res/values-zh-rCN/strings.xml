@@ -21,8 +21,12 @@
 
     <!-- Hub Actions -->
     <string name="optic_action_connect_wifi">Wi-Fi 联机</string>
+    <string name="optic_action_connect_detected">一键联机 · %1$s</string>
+    <string name="optic_action_cancel_link">连接中 · 点此取消</string>
     <string name="optic_action_disconnect">断开</string>
-    <string name="optic_action_ble_link">仅蓝牙</string>
+    <string name="optic_action_ble_link">蓝牙连接</string>
+    <string name="optic_action_ble_connecting">蓝牙中…</string>
+    <string name="optic_action_ble_disconnect">断开蓝牙</string>
     <string name="optic_action_pair_new">配对</string>
     <string name="optic_action_import_sd">SD 导入</string>
     <string name="optic_action_open_gallery">相册</string>
@@ -43,10 +47,11 @@
     <string name="optic_garage_title">机身库</string>
     <string name="optic_garage_empty_fuji">未配对富士机身</string>
     <string name="optic_garage_empty_lumix">未配对松下机身</string>
-    <string name="optic_garage_scan_lumix">扫描 Lumix</string>
+    <string name="optic_garage_scan_lumix">扫描 Lumix 蓝牙</string>
     <string name="optic_garage_add_fuji">配对富士</string>
     <string name="optic_garage_active">当前</string>
     <string name="optic_garage_forget">移除</string>
+    <string name="optic_lumix_garage_ble_hint">松下蓝牙需在 App 内直连（勿在手机系统蓝牙配对）；Wi-Fi 与蓝牙菜单互斥，不可同时搜索</string>
 
     <!-- Gallery -->
     <string name="optic_gallery_camera">相机卡</string>
@@ -130,8 +135,12 @@
     <!-- Bluetooth & Lumix Link Feedback -->
     <string name="optic_bt_permission_required">需要蓝牙权限才能扫描和连接相机</string>
     <string name="optic_bt_turn_on">请先开启手机蓝牙</string>
-    <string name="optic_lumix_not_found">未发现附近 Lumix 机身，请确认相机处于配对或蓝牙广播状态</string>
+    <string name="optic_lumix_not_found">未发现附近 Lumix 蓝牙广播，请打开相机「设置 → 蓝牙 → 配对」</string>
     <string name="optic_lumix_link_failed">Lumix 连接失败：%1$s</string>
+    <string name="optic_lumix_wifi_detected_banner">检测到相机 Wi-Fi (%1$s)，可直接一键联机</string>
+    <string name="optic_lumix_ble_connected_toast">蓝牙已连接 %1$s（时钟与快门已就绪）</string>
+    <string name="optic_lumix_manual_guide_wifi">Wi-Fi：相机打开「Fn4 → 遥控拍摄与查看」，扫码或先在手机连上相机热点后留空 SSID 直接确认</string>
+    <string name="optic_lumix_manual_guide_ble">蓝牙：相机打开「设置 → 蓝牙 → 配对」后点 App 蓝牙按钮直连，切勿在系统蓝牙中配对</string>
 
     <!-- QR Scanner -->
     <string name="optic_qr_scan_camera">扫描相机二维码</string>

@@ -27,8 +27,12 @@
 
     <!-- Hub Actions -->
     <string name="optic_action_connect_wifi">Wi-Fi Link</string>
+    <string name="optic_action_connect_detected">Link · %1$s</string>
+    <string name="optic_action_cancel_link">Linking · Tap to Cancel</string>
     <string name="optic_action_disconnect">Disconnect</string>
-    <string name="optic_action_ble_link">BLE Only</string>
+    <string name="optic_action_ble_link">BLE Link</string>
+    <string name="optic_action_ble_connecting">BLE…</string>
+    <string name="optic_action_ble_disconnect">Drop BLE</string>
     <string name="optic_action_pair_new">Pair</string>
     <string name="optic_action_import_sd">Import SD</string>
     <string name="optic_action_open_gallery">Gallery</string>
@@ -49,10 +53,11 @@
     <string name="optic_garage_title">Camera Garage</string>
     <string name="optic_garage_empty_fuji">No Fujifilm paired</string>
     <string name="optic_garage_empty_lumix">No Lumix paired</string>
-    <string name="optic_garage_scan_lumix">Scan Lumix</string>
+    <string name="optic_garage_scan_lumix">Scan Lumix BLE</string>
     <string name="optic_garage_add_fuji">Pair Fujifilm</string>
     <string name="optic_garage_active">ACTIVE</string>
     <string name="optic_garage_forget">Forget</string>
+    <string name="optic_lumix_garage_ble_hint">Connect Lumix BLE inside the app (never in OS Bluetooth). Camera Wi-Fi and BLE menus are mutually exclusive.</string>
 
     <!-- Gallery -->
     <string name="optic_gallery_camera">Camera</string>
@@ -136,8 +141,12 @@
     <!-- Bluetooth & Lumix Link Feedback -->
     <string name="optic_bt_permission_required">Bluetooth permission required</string>
     <string name="optic_bt_turn_on">Turn on Bluetooth first</string>
-    <string name="optic_lumix_not_found">No Lumix camera found nearby</string>
+    <string name="optic_lumix_not_found">No Lumix BLE found — open "Setup → Bluetooth → Pairing" on camera</string>
     <string name="optic_lumix_link_failed">Lumix link failed: %1$s</string>
+    <string name="optic_lumix_wifi_detected_banner">Camera Wi-Fi ready (%1$s) · Tap to link</string>
+    <string name="optic_lumix_ble_connected_toast">BLE linked to %1$s (clock &amp; shutter ready)</string>
+    <string name="optic_lumix_manual_guide_wifi">Wi-Fi: Open "Remote Shooting &amp; View" on camera, scan QR, or leave SSID blank if already joined in system Wi-Fi.</string>
+    <string name="optic_lumix_manual_guide_ble">BLE: Open "Setup → Bluetooth → Pairing" on camera and link inside the app (never pair in OS Bluetooth settings).</string>
 
     <!-- QR Scanner -->
     <string name="optic_qr_scan_camera">Scan Camera QR</string>

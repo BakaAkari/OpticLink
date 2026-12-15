@@ -54,11 +54,12 @@ data class CamState(
     }
 }
 
-enum class AccessResult { GRANTED, DENIED, TIMEOUT }
+enum class AccessResult { GRANTED, DENIED, WRONG_MODE, TIMEOUT }
 
 /**
- * Blocking `cam.cgi` client. Every call is an independent short HTTP request, so the
- * keep-alive loop never waits behind a download. Call from a background thread.
+ * Blocking `cam.cgi` client with strict single-in-flight serialization.
+ * Panasonic camera HTTP servers (e.g. DC-TX3 / TZ300) only handle one `cam.cgi` request at a
+ * time and return `err_busy` or drop sockets on overlapping requests.
  */
 class LumixWifiClient(
     val host: String,
@@ -67,12 +68,17 @@ class LumixWifiClient(
     private val log: (String) -> Unit = {},
     private val timeoutMs: Int = 4000,
 ) {
+    private val httpLock = Any()
+
     val baseUrl: String get() = if (port == 80) "http://$host" else "http://$host:$port"
 
-    /** Camera identifier returned in `req_acc` CSV (e.g. `ok,TX3-9894E1,upload,encrypted`). */
+    /** Camera identifier returned in `req_acc` CSV (e.g. `ok,TX3-9894E1,remote,encrypted`). */
     @Volatile var lastGrantedCameraName: String? = null; private set
 
-    fun cmd(query: String, quiet: Boolean = false): CamResponse {
+    /** Session mode returned in `req_acc` CSV (e.g. `remote` or `upload`). */
+    @Volatile var lastGrantedMode: String? = null; private set
+
+    fun cmd(query: String, quiet: Boolean = false): CamResponse = synchronized(httpLock) {
         val url = URL("$baseUrl/cam.cgi?$query")
         val conn = opener.open(url) as HttpURLConnection
         conn.connectTimeout = timeoutMs
@@ -85,7 +91,7 @@ class LumixWifiClient(
             val body = stream?.use { String(it.readBytes(), Charsets.UTF_8) } ?: ""
             val resp = CamResponse(code, body)
             if (!quiet) log("HTTP → $query ← $code ${resp.result.take(60)}")
-            return resp
+            resp
         } finally {
             conn.disconnect()
         }
@@ -93,7 +99,10 @@ class LumixWifiClient(
 
     private fun camcmd(value: String) = cmd("mode=camcmd&value=$value")
 
-    /** Plain (non-BLE) pairing: polls until the camera user accepts or [timeoutMs] passes. */
+    /**
+     * Plain (non-BLE) pairing: polls `req_acc` until camera grants `remote` access, rejects,
+     * reports `upload`-only transfer mode (which closes port 80), or [timeoutMs] passes.
+     */
     fun requestAccess(udn: String, name: String, timeoutMs: Long = 30_000, pollMs: Long = 700): AccessResult {
         val q = "mode=accctrl&type=req_acc&value=$udn&value2=${URLEncoder.encode(name, "UTF-8")}"
         val deadline = System.currentTimeMillis() + timeoutMs
@@ -102,10 +111,16 @@ class LumixWifiClient(
             if (r != null) {
                 val body = r.body.trim()
                 val res = r.result
+                parseAccessCameraName(body)?.let { lastGrantedCameraName = it }
                 when {
                     res.contains("under_research") || body.contains("under_research") -> Unit
-                    res == "ok" || body.startsWith("ok") -> {
-                        lastGrantedCameraName = parseAccessCameraName(body)
+                    res == "ok" || body.startsWith("ok,", ignoreCase = true) || body.equals("ok", ignoreCase = true) -> {
+                        val mode = parseAccessMode(body)
+                        lastGrantedMode = mode
+                        if (mode != null && mode.equals("upload", ignoreCase = true)) {
+                            log("req_acc returned upload-only mode ($body); camera must be in Remote Shooting & View")
+                            return AccessResult.WRONG_MODE
+                        }
                         return AccessResult.GRANTED
                     }
                     // Older bodies have no access control at all.
@@ -119,16 +134,18 @@ class LumixWifiClient(
     }
 
     /**
-     * Polls camera keep-alive state. Falls back to plain `mode=getstate` for `comm_proto_ver 2.0`
-     * bodies (e.g. TX3 / TZ300 / Image App era) that reject `type=keep_alive`.
+     * Polls camera state and resets the 10–15s session authorization watchdog in one round-trip.
+     * Plain `mode=getstate` works across both Image App (`comm_proto_ver 2.0`, e.g. DC-TX3)
+     * and newer LUMIX Sync bodies, avoiding the wasted `type=keep_alive` round-trip.
      */
-    fun keepAlive(): CamState? {
-        val primary = CamState.parse(cmd("mode=getstate&type=keep_alive", quiet = true).body)
-        if (primary != null) return primary
-        return CamState.parse(cmd("mode=getstate", quiet = true).body)
-    }
+    fun keepAlive(): CamState? = CamState.parse(cmd("mode=getstate", quiet = true).body)
 
     fun getState(): CamState? = CamState.parse(cmd("mode=getstate").body)
+
+    fun getContentInfo(): CamResponse = cmd("mode=get_content_info")
+
+    fun setDeviceName(name: String): CamResponse =
+        cmd("mode=setsetting&type=device_name&value=${URLEncoder.encode(name.take(32), "UTF-8")}")
 
     fun playMode() = camcmd("playmode")
     fun recMode() = camcmd("recmode")
@@ -167,19 +184,39 @@ class LumixWifiClient(
 
     companion object {
         private val MODEL_NAME = Regex("<modelname>(.*?)</modelname>", RegexOption.DOT_MATCHES_ALL)
+        private val TOTAL_CONTENT = Regex("<total_content_number>(\\d+)</total_content_number>")
+        private val RESERVED_TOKENS = setOf("encrypted", "upload", "remote", "ok", "ok_under_research_no_msg")
 
-        /** Extracts `TX3-9894E1` from plain-text replies like `ok,TX3-9894E1,upload,encrypted`. */
+        /**
+         * Extracts `TX3-9894E1` from plain-text replies like `ok,TX3-9894E1,remote,encrypted`
+         * or `ok_under_research_no_msg,TX3-9894E1,remote,encrypted`.
+         */
         fun parseAccessCameraName(body: String?): String? {
             val line = body?.trim()?.lineSequence()?.firstOrNull()?.trim().orEmpty()
-            if (!line.startsWith("ok,", ignoreCase = true)) return null
+            if (!line.startsWith("ok", ignoreCase = true) || !line.contains(',')) return null
             val name = line.split(',').getOrNull(1)?.trim()
-            return name?.takeIf { it.isNotEmpty() && !it.equals("encrypted", true) && !it.equals("upload", true) }
+            return name?.takeIf { it.isNotEmpty() && it.lowercase() !in RESERVED_TOKENS }
+        }
+
+        /** Extracts the 3rd CSV token (`remote` or `upload`) from `ok,TX3-9894E1,remote,encrypted`. */
+        fun parseAccessMode(body: String?): String? {
+            val line = body?.trim()?.lineSequence()?.firstOrNull()?.trim().orEmpty()
+            if (!line.startsWith("ok", ignoreCase = true) || !line.contains(',')) return null
+            val tokens = line.split(',').map { it.trim() }
+            val third = tokens.getOrNull(2)?.takeIf { it.isNotEmpty() } ?: return null
+            return third.takeIf { !it.equals("encrypted", ignoreCase = true) }
         }
 
         /** Extracts `TZ300` from `<camrply>...<productinfo><modelname>TZ300</modelname></productinfo>...</camrply>`. */
         fun parseCapabilityModel(xml: String?): String? {
             if (xml.isNullOrBlank()) return null
             return MODEL_NAME.find(xml)?.groupValues?.get(1)?.trim()?.takeIf { it.isNotEmpty() }
+        }
+
+        /** Extracts total photo/video count from `mode=get_content_info`. */
+        fun parseContentCount(xml: String?): Int? {
+            if (xml.isNullOrBlank()) return null
+            return TOTAL_CONTENT.find(xml)?.groupValues?.get(1)?.toIntOrNull()
         }
     }
 }

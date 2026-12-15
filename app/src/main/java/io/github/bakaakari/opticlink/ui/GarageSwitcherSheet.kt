@@ -268,6 +268,11 @@ fun GarageSwitcherSheet(
                             }
                         }
                     }
+                    Text(
+                        text = stringResource(R.string.optic_lumix_garage_ble_hint),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = OpticColors.TextMuted,
+                    )
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),

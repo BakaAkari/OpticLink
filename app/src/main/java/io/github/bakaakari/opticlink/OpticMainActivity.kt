@@ -261,6 +261,8 @@ class OpticMainActivity : ComponentActivity() {
         FujiSdImporter.onChange = { fujiTickState.intValue++ }
         FujiSdImporter.onProgress = { fujiTickState.intValue++ }
         fujiTickState.intValue++
+        // Immediately detect if user just joined a LUMIX camera Wi-Fi in Android system settings
+        LumixHub.refreshDetectedCameraWifi()
     }
 
     override fun onPause() {
@@ -310,26 +312,17 @@ private fun OpticStudioShell(
     val fujiPrefs = remember(fujiTick) { FujiPrefs(context) }
     val fujiStatus = remember(fujiTick) { CameraStatus.current(context, fujiPrefs) }
 
-    LaunchedEffect(lumixWifi.link, lumixWifi.detail) {
-        if (lumixWifi.link == WifiLink.ERROR && !lumixWifi.detail.isNullOrBlank()) {
+    var prevBleLink by remember { mutableStateOf(BleLink.OFF) }
+    LaunchedEffect(lumixBle.link) {
+        if (lumixBle.link == BleLink.READY && prevBleLink != BleLink.READY) {
+            val name = lumixBle.deviceName ?: lumixBle.ssid ?: "LUMIX"
             Toast.makeText(
                 context,
-                resources.getString(R.string.optic_lumix_link_failed, lumixWifi.detail),
-                Toast.LENGTH_LONG,
+                resources.getString(R.string.optic_lumix_ble_connected_toast, name),
+                Toast.LENGTH_SHORT,
             ).show()
         }
-    }
-
-    LaunchedEffect(lumixBle.link, lumixBle.detail) {
-        if (lumixBle.link == BleLink.ERROR && !lumixBle.detail.isNullOrBlank() && lumixWifi.link != WifiLink.ERROR) {
-            val detail = lumixBle.detail
-            val msg = if (detail.equals("not found", ignoreCase = true)) {
-                resources.getString(R.string.optic_lumix_not_found)
-            } else {
-                resources.getString(R.string.optic_lumix_link_failed, detail)
-            }
-            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
-        }
+        prevBleLink = lumixBle.link
     }
 
     val tabs = remember(activeBrand) {
@@ -343,6 +336,28 @@ private fun OpticStudioShell(
     var currentTab by remember { mutableStateOf(OpticTab.HUB) }
     var showGarage by remember { mutableStateOf(false) }
     var manualLumixWifiSignal by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(lumixWifi.link, lumixWifi.detail) {
+        if (lumixWifi.link == WifiLink.ERROR && !lumixWifi.detail.isNullOrBlank() && currentTab != OpticTab.HUB) {
+            Toast.makeText(
+                context,
+                resources.getString(R.string.optic_lumix_link_failed, lumixWifi.detail),
+                Toast.LENGTH_LONG,
+            ).show()
+        }
+    }
+
+    LaunchedEffect(lumixBle.link, lumixBle.detail) {
+        if (lumixBle.link == BleLink.ERROR && !lumixBle.detail.isNullOrBlank() && currentTab != OpticTab.HUB) {
+            val detail = lumixBle.detail
+            val msg = if (detail.equals("not found", ignoreCase = true)) {
+                resources.getString(R.string.optic_lumix_not_found)
+            } else {
+                resources.getString(R.string.optic_lumix_link_failed, detail)
+            }
+            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+        }
+    }
 
     LaunchedEffect(activeBrand) {
         if (currentTab !in tabs) currentTab = OpticTab.HUB
@@ -388,7 +403,7 @@ private fun OpticStudioShell(
     val statusDot = when {
         activeBrand == CameraBrand.USB_CARD -> OpticColors.Amber
         linkPhase == CameraLinkPhase.WIFI_CONNECTED -> palette.primary
-        linkPhase == CameraLinkPhase.BLE_READY -> palette.primary
+        linkPhase == CameraLinkPhase.BLE_READY -> OpticColors.Emerald
         linkPhase.isBusy -> OpticColors.Amber
         linkPhase == CameraLinkPhase.ERROR -> OpticColors.CrimsonBright
         else -> OpticColors.TextMuted
@@ -439,7 +454,6 @@ private fun OpticStudioShell(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                // Brand Switcher Pill
                 TactileSurface(
                     onClick = { showGarage = true },
                     cornerRadius = 16.dp,
@@ -520,9 +534,18 @@ private fun OpticStudioShell(
                             activeBrand = activeBrand,
                             fujiTick = fujiTick,
                             onImportSdCard = onImportSdCard,
+                            onOpenLumixManualWifi = {
+                                currentTab = OpticTab.HUB
+                                manualLumixWifiSignal++
+                            },
                         )
 
-                        OpticTab.LIVE -> OpticLiveViewScreen()
+                        OpticTab.LIVE -> OpticLiveViewScreen(
+                            onOpenLumixManualWifi = {
+                                currentTab = OpticTab.HUB
+                                manualLumixWifiSignal++
+                            },
+                        )
 
                         OpticTab.SHUTTER -> OpticShutterScreen(
                             activeBrand = activeBrand,
@@ -564,8 +587,8 @@ private fun OpticStudioShell(
             },
             onPairLumix = { serial, name ->
                 onRunWithBle {
-                    OpticCoordinator.prepareWifiFor(CameraBrand.LUMIX)
-                    LumixHub.bleWakeConnect(pairing = true, targetSerial = serial, targetName = name)
+                    LumixHub.ble.clearError()
+                    LumixHub.bleOnly(targetSerial = serial, targetName = name)
                 }
             },
             onOpenLumixManualWifi = {

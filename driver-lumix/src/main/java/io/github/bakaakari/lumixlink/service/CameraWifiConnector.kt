@@ -10,7 +10,9 @@ import android.net.wifi.WifiInfo
 import android.net.wifi.WifiManager
 import android.net.wifi.WifiNetworkSpecifier
 import android.os.Build
+import io.github.bakaakari.lumixlink.protocol.LumixUpnpBrowser
 import io.github.bakaakari.lumixlink.protocol.LumixWifiClient
+import io.github.bakaakari.lumixlink.protocol.UrlOpener
 import kotlinx.coroutines.suspendCancellableCoroutine
 import java.io.IOException
 import java.net.HttpURLConnection
@@ -33,6 +35,15 @@ data class ExistingCameraWifi(
     val bound: BoundCameraNetwork,
     val ssid: String?,
     val modelName: String?,
+    val modelNumber: String? = null,
+    val firmVersion: String? = null,
+)
+
+data class ActiveCameraWifiHint(
+    val displayName: String,
+    val ssid: String?,
+    val modelNumber: String?,
+    val host: String,
 )
 
 /**
@@ -58,7 +69,7 @@ class CameraWifiConnector(context: Context, private val log: (String) -> Unit) {
     ): BoundCameraNetwork {
         // 1. Reuse already-connected system Wi-Fi if it already matches SSID or hosts the camera
         probeExistingCameraWifi(host = host, expectedSsid = ssid)?.let { existing ->
-            log("Reusing already-connected camera Wi-Fi (${existing.ssid ?: existing.modelName ?: host})")
+            log("Reusing already-connected camera Wi-Fi (${existing.ssid ?: existing.modelNumber ?: existing.modelName ?: host})")
             return existing.bound
         }
         findExistingWifiBySsid(ssid)?.let { existing ->
@@ -94,7 +105,7 @@ class CameraWifiConnector(context: Context, private val log: (String) -> Unit) {
                 }
 
                 override fun onUnavailable() {
-                    if (cont.isActive) cont.resumeWithException(IOException("Camera Wi-Fi $ssid unavailable or rejected"))
+                    if (cont.isActive) cont.resumeWithException(IOException("无法加入相机 Wi-Fi ($ssid)，请确认相机已开启「遥控拍摄与查看」"))
                     runCatching { cm.unregisterNetworkCallback(this) }
                 }
 
@@ -108,9 +119,29 @@ class CameraWifiConnector(context: Context, private val log: (String) -> Unit) {
     }
 
     /**
+     * Lightweight read-only check used by the Hub foreground banner to notice when the user
+     * already connected to a LUMIX camera Wi-Fi in Android system settings. Never holds locks.
+     */
+    fun detectActiveCameraWifiHint(
+        host: String = "192.168.54.1",
+        expectedSsid: String? = null,
+    ): ActiveCameraWifiHint? {
+        val found = probeExistingCameraWifi(host = host, expectedSsid = expectedSsid, timeoutMs = 1200) ?: return null
+        found.bound.release()
+        val label = found.ssid ?: found.modelNumber ?: found.modelName ?: host
+        return ActiveCameraWifiHint(
+            displayName = label,
+            ssid = found.ssid,
+            modelNumber = found.modelNumber,
+            host = host,
+        )
+    }
+
+    /**
      * Fast check: if the phone is ALREADY connected to a Wi-Fi network in the camera's subnet
      * (e.g. `192.168.54.10/24` with gateway `192.168.54.1`) or matching [expectedSsid],
-     * verifies `cam.cgi?mode=getinfo&type=capability` over that exact [Network] and returns it.
+     * verifies `cam.cgi?mode=getinfo&type=capability` (and enriches with `:60606/Lumix/Server0/ddd`)
+     * over that exact [Network] and returns it.
      *
      * Runs in <10 ms on unrelated Wi-Fi networks because non-matching subnets are skipped
      * without making any network call.
@@ -129,16 +160,27 @@ class CameraWifiConnector(context: Context, private val log: (String) -> Unit) {
             val subnetMatch = matchesHostSubnet(lp, cleanHost)
             if (!ssidMatch && !subnetMatch) continue
 
-            val model = probeCapability(net, cleanHost, timeoutMs)
-            if (model != null) {
+            val capModel = probeCapability(net, cleanHost, timeoutMs)
+            val ddd = if (capModel != null || subnetMatch) {
+                LumixUpnpBrowser(
+                    host = cleanHost,
+                    port = LumixUpnpBrowser.DEFAULT_PORT,
+                    opener = UrlOpener { net.openConnection(it) },
+                    timeoutMs = minOf(timeoutMs, 1200),
+                ).fetchDeviceDescription()
+            } else null
+
+            if (capModel != null || ddd != null) {
                 val lock = acquireLockSafe()
                 val bound = BoundCameraNetwork(net) {
                     runCatching { lock?.let { if (it.isHeld) it.release() } }
                 }
                 return ExistingCameraWifi(
                     bound = bound,
-                    ssid = ssid ?: cleanExpected,
-                    modelName = model.takeIf { it.isNotBlank() },
+                    ssid = ssid ?: ddd?.friendlyName ?: cleanExpected,
+                    modelName = capModel?.takeIf { it.isNotBlank() } ?: ddd?.modelNumber,
+                    modelNumber = ddd?.modelNumber,
+                    firmVersion = ddd?.firmVersion,
                 )
             }
         }

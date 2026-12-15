@@ -4,7 +4,6 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.os.Build
 import android.util.Size
-import android.widget.Toast
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -15,7 +14,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -50,16 +48,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.bakaakari.lumixlink.LumixHub
-import io.github.bakaakari.lumixlink.service.BatchDownloader
 import io.github.bakaakari.lumixlink.protocol.CullFlag
 import io.github.bakaakari.lumixlink.protocol.MediaItem
+import io.github.bakaakari.lumixlink.service.BatchDownloader
 import io.github.bakaakari.lumixlink.ui.GalleryStore
 import io.github.bakaakari.lumixlink.ui.ThumbLoader
 import io.github.bakaakari.opticlink.OpticCoordinator
@@ -95,6 +92,7 @@ fun OpticGalleryScreen(
     activeBrand: CameraBrand,
     fujiTick: Int,
     onImportSdCard: () -> Unit,
+    onOpenLumixManualWifi: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val showCameraTab = activeBrand != CameraBrand.USB_CARD
@@ -136,7 +134,10 @@ fun OpticGalleryScreen(
         if (sourceIndex == 0 && activeBrand == CameraBrand.FUJIFILM) {
             FujiCardGalleryBody(fujiTick = fujiTick, modifier = Modifier.weight(1f))
         } else if (sourceIndex == 0 && activeBrand == CameraBrand.LUMIX) {
-            LumixCardGalleryBody(modifier = Modifier.weight(1f))
+            LumixCardGalleryBody(
+                onOpenLumixManualWifi = onOpenLumixManualWifi,
+                modifier = Modifier.weight(1f),
+            )
         } else {
             UnifiedLocalGalleryBody(refreshKey = fujiTick, onImportSdCard = onImportSdCard, modifier = Modifier.weight(1f))
         }
@@ -316,7 +317,6 @@ private fun FujiCardGalleryBody(
             )
         } else {
             val thumbs = remember { mutableStateMapOf<String, Bitmap>() }
-            val thumbLoader = remember(context) { ThumbLoader(context) }
             LazyVerticalGrid(
                 columns = GridCells.Fixed(3),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -386,6 +386,7 @@ private fun FujiCardGalleryBody(
 
 @Composable
 private fun LumixCardGalleryBody(
+    onOpenLumixManualWifi: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -406,7 +407,8 @@ private fun LumixCardGalleryBody(
         scope.launch(Dispatchers.IO) {
             val loaded = runCatching {
                 activeSession.ensureMode("play")
-                val total = activeSession.upnp.totalCount(); if (total > 0) activeSession.upnp.newestPage(total, 0, pageSize = 120) else emptyList()
+                val total = activeSession.upnp.totalCount()
+                if (total > 0) activeSession.upnp.newestPage(total, 0, pageSize = 120) else emptyList()
             }.getOrDefault(emptyList())
             withContext(Dispatchers.Main) {
                 items = loaded
@@ -518,7 +520,7 @@ private fun LumixCardGalleryBody(
                 actionLabel = stringResource(R.string.optic_action_connect_wifi),
                 onAction = {
                     OpticCoordinator.prepareWifiFor(CameraBrand.LUMIX)
-                    LumixHub.bleWakeConnect(pairing = LumixHub.cameras.value.isEmpty())
+                    LumixHub.connectWifi(onNeedManualOrQr = onOpenLumixManualWifi)
                 },
                 modifier = Modifier.weight(1f),
             )

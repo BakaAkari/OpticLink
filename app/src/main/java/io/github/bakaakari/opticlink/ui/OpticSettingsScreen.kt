@@ -44,7 +44,6 @@ import io.github.bakaakari.lumixlink.LumixHub
 import io.github.bakaakari.lumixlink.service.ExifGeoBackfill
 import io.github.bakaakari.lumixlink.service.LumixBackgroundService
 import io.github.bakaakari.opticlink.BuildConfig
-import io.github.bakaakari.opticlink.OpticCoordinator
 import io.github.bakaakari.opticlink.R
 import io.github.bakaakari.opticlink.api.CameraBrand
 import io.github.bakaakari.opticlink.design.components.CleanToggleRow
@@ -279,8 +278,8 @@ private fun DevicesPage(
                                     wasScanningLumix = false
                                     LumixHub.ble.stopNearbyScan()
                                     onRunWithBle {
-                                        OpticCoordinator.prepareWifiFor(CameraBrand.LUMIX)
-                                        LumixHub.bleWakeConnect(pairing = true, targetSerial = hit.serial, targetName = hit.name)
+                                        LumixHub.ble.clearError()
+                                        LumixHub.bleOnly(targetSerial = hit.serial, targetName = hit.name)
                                         onSelectBrand(CameraBrand.LUMIX)
                                     }
                                 },
@@ -361,7 +360,6 @@ private fun TransferAndGpsPage(
             )
         }
 
-        // Unified Offline GPS Track toggle & actions (writes both tracks cleanly)
         val offlineOn = fujiPrefs.offlineTrackEnabled || lumixOfflineTrack
         CleanToggleRow(
             title = stringResource(R.string.optic_set_offline_track),
@@ -467,7 +465,6 @@ private fun SystemPage(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        // Unified 256MB LRU Cache Card
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -536,7 +533,6 @@ private fun SystemPage(
             }
         }
 
-        // Permissions strip
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -546,7 +542,6 @@ private fun SystemPage(
             PermChip("NOTIFY", fujiState.hasNotificationsPerm, { fujiController.requestNotifications() }, Modifier.weight(1f))
         }
 
-        // Footer version & diagnostics copy
         Row(
             modifier = Modifier
                 .fillMaxWidth()

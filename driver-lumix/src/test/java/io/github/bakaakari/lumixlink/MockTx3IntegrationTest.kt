@@ -20,7 +20,6 @@ import org.junit.Test
 import java.io.File
 import java.io.IOException
 import java.net.HttpURLConnection
-import java.net.URL
 import java.nio.file.Files
 import java.util.concurrent.CancellationException
 import java.util.concurrent.CountDownLatch
@@ -50,6 +49,8 @@ class MockTx3IntegrationTest {
         val udn = LumixBleProtocol.clientUdn(byteArrayOf(1, 2, 3, 4, 5, 6))
         assertEquals(AccessResult.GRANTED, client.requestAccess(udn, "LumixLink", timeoutMs = 5000, pollMs = 20))
         assertTrue(server.accessGranted)
+        assertEquals("TX3-9894E1", client.lastGrantedCameraName)
+        assertEquals("remote", client.lastGrantedMode)
         assertTrue(server.commandLog.any { it.contains("req_acc/$udn") })
         assertTrue(client.playMode().ok)
         val st = client.keepAlive()!!
@@ -57,8 +58,43 @@ class MockTx3IntegrationTest {
         assertEquals("3/3", st.battery)
         assertEquals("set", st.sdMemory)
         assertFalse(st.recording)
+        // Verify keepAlive uses plain mode=getstate (no wasted type=keep_alive round-trip)
+        assertTrue(server.commandLog.any { it == "getstate//" })
+        assertFalse(server.commandLog.any { it.contains("keep_alive") })
         assertTrue(client.enableRawSend().ok)
         assertTrue(client.capability().body.contains("DC-TX3"))
+        val ddd = upnp.fetchDeviceDescription()
+        assertNotNull(ddd)
+        assertEquals("DC-TX3", ddd!!.modelNumber)
+        assertEquals("TX3-9894E1", ddd.friendlyName)
+        assertEquals("1.00", ddd.firmVersion)
+    }
+
+    @Test fun uploadModeRejectedImmediatelyAsWrongMode() {
+        val uploadServer = MockTx3Server(initialPhotos = 0, accessPolls = 1, accessMode = "upload")
+        val p = uploadServer.start()
+        try {
+            val uploadClient = LumixWifiClient("127.0.0.1", p)
+            val udn = LumixBleProtocol.clientUdn(byteArrayOf(1, 2, 3, 4, 5, 6))
+            assertEquals(AccessResult.WRONG_MODE, uploadClient.requestAccess(udn, "LumixLink", timeoutMs = 3000, pollMs = 20))
+            assertEquals("upload", uploadClient.lastGrantedMode)
+        } finally {
+            uploadServer.stop()
+        }
+    }
+
+    @Test fun emptyCardUpnp701ReturnsZeroInsteadOfThrowing() {
+        val emptyServer = MockTx3Server(initialPhotos = 0, emptyCardReturns701 = true)
+        val p = emptyServer.start()
+        try {
+            val emptyUpnp = LumixUpnpBrowser("127.0.0.1", p)
+            assertEquals(0, emptyUpnp.totalCount())
+            val res = emptyUpnp.browse(0, 50)
+            assertTrue(res.items.isEmpty())
+            assertEquals(0, res.totalMatches)
+        } finally {
+            emptyServer.stop()
+        }
     }
 
     @Test fun tailFirstBrowseNewestFirst() {
@@ -83,7 +119,6 @@ class MockTx3IntegrationTest {
         val dest = File(tmp, "raw.RW2")
         val dl = LumixDownloader()
         var reads = 0
-        // First attempt cancels after a few 256 KB buffers.
         try {
             dl.download(raw.rawUrl!!, dest, isCancelled = { ++reads > 4 })
         } catch (_: CancellationException) {
@@ -94,7 +129,6 @@ class MockTx3IntegrationTest {
         assertTrue(partial in 1..MockTx3Server.RAW_SIZE.toLong() - 1)
         assertTrue(dl.validatorFile(dest).readText().startsWith("\"mock-"))
 
-        // Second attempt must send Range and get 206.
         val codes = mutableListOf<Int>()
         val spy = UrlOpener { url ->
             object : HttpURLConnection(url) {
@@ -118,7 +152,6 @@ class MockTx3IntegrationTest {
         assertEquals(MockTx3Server.RAW_SIZE.toLong(), file.length())
         assertEquals(MockTx3Server.RAW_SIZE.toLong(), last)
         assertFalse(part.exists())
-        // Byte-exact vs. a fresh full download.
         val fresh = LumixDownloader().download(raw.rawUrl!!, File(tmp, "fresh.RW2"))
         assertArrayEquals(fresh.readBytes(), file.readBytes())
         assertTrue(file.readBytes().copyOfRange(0, 3).contentEquals("IIU".toByteArray()))
@@ -158,7 +191,7 @@ class MockTx3IntegrationTest {
             val focal1 = server.focalMm()
             assertTrue("zoom did not move: $focal1", focal1 > 40)
             Thread.sleep(150)
-            assertEquals(focal1, server.focalMm()) // stopped
+            assertEquals(focal1, server.focalMm())
             assertEquals(focal1, client.keepAlive()!!.focalMm)
 
             assertTrue(client.touchAf(250, 750).ok)

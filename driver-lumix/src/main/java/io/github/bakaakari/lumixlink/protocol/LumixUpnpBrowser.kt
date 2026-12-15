@@ -2,6 +2,7 @@ package io.github.bakaakari.lumixlink.protocol
 
 import org.w3c.dom.Element
 import java.io.ByteArrayInputStream
+import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import javax.xml.parsers.DocumentBuilderFactory
@@ -33,7 +34,13 @@ data class MediaItem(
 
 data class BrowseResult(val items: List<MediaItem>, val numberReturned: Int, val totalMatches: Int)
 
-/** UPnP ContentDirectory browser for the camera's `Server0/CDS_control` (default port 60606). */
+data class UpnpDeviceDescription(
+    val modelNumber: String?,
+    val friendlyName: String?,
+    val firmVersion: String?,
+)
+
+/** UPnP ContentDirectory browser & device descriptor for the camera's port 60606. */
 class LumixUpnpBrowser(
     val host: String,
     val port: Int = DEFAULT_PORT,
@@ -41,6 +48,64 @@ class LumixUpnpBrowser(
     private val log: (String) -> Unit = {},
     private val timeoutMs: Int = 8000,
 ) {
+    /**
+     * Fetches `http://$host:$port/Lumix/Server0/ddd` for exact marketing model (`DC-TX3`),
+     * friendly name (`TX3-9894E1`), and firmware version (`1.00`).
+     */
+    fun fetchDeviceDescription(): UpnpDeviceDescription? {
+        var conn: HttpURLConnection? = null
+        return try {
+            val url = URL("http://$host:$port/Lumix/Server0/ddd")
+            conn = (opener.open(url) as HttpURLConnection).apply {
+                connectTimeout = minOf(timeoutMs, 2500)
+                readTimeout = minOf(timeoutMs, 2500)
+                useCaches = false
+                setRequestProperty("Accept", "text/xml")
+                setRequestProperty("Connection", "close")
+            }
+            if (conn.responseCode !in 200..299) return null
+            val xml = conn.inputStream?.use { String(it.readBytes(), Charsets.UTF_8) }.orEmpty()
+            val desc = parseDeviceDescription(xml)
+            if (desc != null) {
+                log("UPnP ddd ← model=${desc.modelNumber} name=${desc.friendlyName} fw=${desc.firmVersion}")
+            }
+            desc
+        } catch (_: Exception) {
+            null
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    /**
+     * Best-effort Image App style UPnP event subscription (e.g. `/Server0/CMS_event`).
+     * Returns the assigned `SID` header if accepted.
+     */
+    fun subscribeEvent(path: String = "/Server0/CMS_event"): String? {
+        var conn: HttpURLConnection? = null
+        return try {
+            val url = URL("http://$host:$port$path")
+            conn = (opener.open(url) as HttpURLConnection).apply {
+                connectTimeout = minOf(timeoutMs, 2500)
+                readTimeout = minOf(timeoutMs, 2500)
+                requestMethod = "SUBSCRIBE"
+                useCaches = false
+                setRequestProperty("NT", "upnp:event")
+                setRequestProperty("TIMEOUT", "Second-300")
+                setRequestProperty("CALLBACK", "<http://127.0.0.1:8080/event>")
+                setRequestProperty("Connection", "close")
+            }
+            if (conn.responseCode !in 200..299) return null
+            val sid = conn.getHeaderField("SID")
+            log("UPnP SUBSCRIBE $path ← 200 SID=$sid")
+            sid
+        } catch (_: Exception) {
+            null
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
     fun browse(start: Int, count: Int, objectId: String = "0"): BrowseResult {
         val url = URL("http://$host:$port/Server0/CDS_control")
         val conn = opener.open(url) as HttpURLConnection
@@ -49,6 +114,7 @@ class LumixUpnpBrowser(
         conn.requestMethod = "POST"
         conn.doOutput = true
         conn.setRequestProperty("Content-Type", "text/xml; charset=\"utf-8\"")
+        conn.setRequestProperty("Accept", "text/xml")
         conn.setRequestProperty("SOAPAction", "\"urn:schemas-upnp-org:service:ContentDirectory:1#Browse\"")
         conn.setRequestProperty("Connection", "close")
         try {
@@ -57,7 +123,14 @@ class LumixUpnpBrowser(
             conn.outputStream.use { it.write(body) }
             val code = conn.responseCode
             val text = (if (code >= 400) conn.errorStream else conn.inputStream)?.use { String(it.readBytes(), Charsets.UTF_8) } ?: ""
-            if (code !in 200..299) throw java.io.IOException("CDS Browse HTTP $code")
+            if (code == 500 && parseUpnpErrorCode(text) == UPNP_ERR_NO_SUCH_OBJECT) {
+                log("UPnP Browse start=$start count=$count ← 500/701 (empty card)")
+                return BrowseResult(emptyList(), 0, 0)
+            }
+            if (code == 403) {
+                throw IOException("CDS Browse HTTP 403 (camera session expired)")
+            }
+            if (code !in 200..299) throw IOException("CDS Browse HTTP $code")
             val result = parseSoapResponse(text)
             log("UPnP Browse start=$start count=$count ← ${result.numberReturned}/${result.totalMatches}")
             return result
@@ -77,6 +150,7 @@ class LumixUpnpBrowser(
     companion object {
         const val DEFAULT_PORT = 60606
         const val PAGE_SIZE = 50
+        const val UPNP_ERR_NO_SUCH_OBJECT = 701
 
         /** Index range (inclusive, oldest-first numbering) of the tail-first page, or null past the end. */
         fun pageRange(total: Int, pageIndex: Int, pageSize: Int = PAGE_SIZE): IntRange? {
@@ -108,6 +182,20 @@ class LumixUpnpBrowser(
         private fun tagText(xml: String, name: String): String? =
             Regex("<(?:\\w+:)?$name(?:\\s[^>]*)?>(.*?)</(?:\\w+:)?$name>", RegexOption.DOT_MATCHES_ALL)
                 .find(xml)?.groupValues?.get(1)
+
+        fun parseUpnpErrorCode(xml: String?): Int? {
+            if (xml.isNullOrBlank()) return null
+            return tagText(xml, "errorCode")?.trim()?.toIntOrNull()
+        }
+
+        fun parseDeviceDescription(xml: String?): UpnpDeviceDescription? {
+            if (xml.isNullOrBlank()) return null
+            val model = tagText(xml, "modelNumber")?.trim()?.takeIf { it.isNotEmpty() }
+            val name = tagText(xml, "friendlyName")?.trim()?.takeIf { it.isNotEmpty() }
+            val fw = tagText(xml, "X_FirmVersion")?.trim()?.takeIf { it.isNotEmpty() }
+            if (model == null && name == null && fw == null) return null
+            return UpnpDeviceDescription(modelNumber = model, friendlyName = name, firmVersion = fw)
+        }
 
         fun unescapeXml(s: String): String = s
             .replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"")
