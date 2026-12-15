@@ -31,8 +31,8 @@ android {
         applicationId = "io.github.bakaakari.opticlink"
         minSdk = 28
         targetSdk = 36
-        versionCode = 8
-        versionName = "1.1.1"
+        versionCode = 9
+        versionName = "1.1.2"
     }
 
     buildFeatures {
