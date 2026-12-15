@@ -263,6 +263,9 @@ class OpticMainActivity : ComponentActivity() {
         fujiTickState.intValue++
         // Immediately detect if user just joined a LUMIX camera Wi-Fi in Android system settings
         LumixHub.refreshDetectedCameraWifi()
+        if (OpticCoordinator.activeBrand.value == CameraBrand.LUMIX) {
+            LumixHub.prewarmBleIfPaired()
+        }
     }
 
     override fun onPause() {

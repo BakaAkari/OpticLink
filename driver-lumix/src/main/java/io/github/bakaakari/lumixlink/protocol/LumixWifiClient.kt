@@ -100,13 +100,18 @@ class LumixWifiClient(
     private fun camcmd(value: String) = cmd("mode=camcmd&value=$value")
 
     /**
-     * Plain (non-BLE) pairing: polls `req_acc` until camera grants `remote` access, rejects,
-     * reports `upload`-only transfer mode (which closes port 80), or [timeoutMs] passes.
+     * Polls `req_acc` until the camera grants `remote` access, rejects, reports `upload`-only
+     * transfer mode (which closes port 80), or [timeoutMs] passes.
+     * Uses fast initial polling ([pollMs], default 150ms) for the first 6 attempts so paired
+     * cameras clear `ok_under_research_no_msg` immediately, then backs off to 450ms if waiting
+     * for an interactive user confirmation tap on the camera LCD.
      */
-    fun requestAccess(udn: String, name: String, timeoutMs: Long = 30_000, pollMs: Long = 700): AccessResult {
+    fun requestAccess(udn: String, name: String, timeoutMs: Long = 30_000, pollMs: Long = 150): AccessResult {
         val q = "mode=accctrl&type=req_acc&value=$udn&value2=${URLEncoder.encode(name, "UTF-8")}"
         val deadline = System.currentTimeMillis() + timeoutMs
+        var attempt = 0
         while (true) {
+            attempt++
             val r = try { cmd(q) } catch (e: IOException) { log("req_acc I/O: ${e.message}"); null }
             if (r != null) {
                 val body = r.body.trim()
@@ -129,7 +134,8 @@ class LumixWifiClient(
                 }
             }
             if (System.currentTimeMillis() >= deadline) return AccessResult.TIMEOUT
-            Thread.sleep(pollMs)
+            val sleepMs = if (attempt <= 6) pollMs else maxOf(pollMs, 450L)
+            Thread.sleep(sleepMs)
         }
     }
 

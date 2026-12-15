@@ -1,8 +1,12 @@
 package io.github.bakaakari.lumixlink
 
+import io.github.bakaakari.lumixlink.protocol.CameraProfile
+import io.github.bakaakari.lumixlink.protocol.LumixCameraModel
 import io.github.bakaakari.lumixlink.protocol.LumixWifiClient
+import io.github.bakaakari.lumixlink.protocol.MultiCameraPolicy
 import io.github.bakaakari.lumixlink.service.CameraWifiConnector
 import io.github.bakaakari.lumixlink.service.LumixBleManager
+import io.github.bakaakari.lumixlink.service.PreferredWifiBand
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -69,5 +73,50 @@ class LumixWifiDetectionTest {
         assertFalse(LumixBleManager.shouldReuseActiveLink(true, "802F9BF671", "TX3-9894E1", "AABBCCDDEE", null))
         assertTrue(LumixBleManager.shouldReuseActiveLink(true, null, "TX3-9894E1", null, "tx3-9894e1"))
         assertFalse(LumixBleManager.shouldReuseActiveLink(true, null, "TX3-9894E1", null, "S5M2X-123456"))
+    }
+
+    @Test
+    fun normalizesAndPreservesWifiBssidAndBandHints() {
+        assertEquals("0c:80:2f:98:94:e1", MultiCameraPolicy.normalizeBssid("0C:80:2F:98:94:E1"))
+        assertNull(MultiCameraPolicy.normalizeBssid("00:00:00:00:00:00"))
+        assertNull(MultiCameraPolicy.normalizeBssid("02:00:00:00:00:00"))
+        assertNull(MultiCameraPolicy.normalizeBssid("ff:ff:ff:ff:ff:ff"))
+        assertNull(MultiCameraPolicy.normalizeBssid("01:80:2f:98:94:e1")) // multicast bit set
+
+        val first = CameraProfile(
+            id = "ser:802F9BF671",
+            name = "TX3-9894E1",
+            serial = "802F9BF671",
+            ssid = "TX3-9894E1",
+            paired = true,
+            bssid = "0C:80:2F:98:94:E1",
+            frequencyMhz = 2462,
+        )
+        val (list1, saved1) = MultiCameraPolicy.upsert(emptyList(), first)
+        assertEquals("0c:80:2f:98:94:e1", saved1.bssid)
+        assertEquals(2462, saved1.frequencyMhz)
+
+        // Later BLE-only handshake without Wi-Fi metadata must preserve saved BSSID & frequency.
+        val bleOnlyUpdate = CameraProfile(
+            id = "ser:802F9BF671",
+            name = "TX3-9894E1",
+            serial = "802F9BF671",
+            ssid = "TX3-9894E1",
+            paired = true,
+        )
+        val (_, merged) = MultiCameraPolicy.upsert(list1, bleOnlyUpdate)
+        assertEquals("0c:80:2f:98:94:e1", merged.bssid)
+        assertEquals(2462, merged.frequencyMhz)
+    }
+
+    @Test
+    fun resolvesPreferredWifiBandFromFrequencyOrModel() {
+        assertTrue(LumixCameraModel.isWifi24GhzOnly("TX3-9894E1"))
+        assertFalse(LumixCameraModel.isWifi24GhzOnly("DC-S5M2-3A91C2"))
+
+        assertEquals(PreferredWifiBand.BAND_24_GHZ, CameraWifiConnector.preferredBandFor(2462, false))
+        assertEquals(PreferredWifiBand.BAND_5_GHZ, CameraWifiConnector.preferredBandFor(5220, true))
+        assertEquals(PreferredWifiBand.BAND_24_GHZ, CameraWifiConnector.preferredBandFor(null, true))
+        assertEquals(PreferredWifiBand.ANY, CameraWifiConnector.preferredBandFor(null, false))
     }
 }

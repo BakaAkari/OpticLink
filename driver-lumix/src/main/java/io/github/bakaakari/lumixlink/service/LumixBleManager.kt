@@ -23,6 +23,7 @@ import android.location.LocationManager
 import android.os.Build
 import android.os.Looper
 import android.os.ParcelUuid
+import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import io.github.bakaakari.lumixlink.LumixHub
 import io.github.bakaakari.lumixlink.Prefs
@@ -88,7 +89,7 @@ data class WifiCredentials(
 )
 
 sealed class WakeWifiResult {
-    data class Ready(val ip: String?) : WakeWifiResult()
+    data class Ready(val ip: String?, val wakeSentElapsedMs: Long = 0L) : WakeWifiResult()
     data object RemoteWakeDisabled : WakeWifiResult()
     data object Timeout : WakeWifiResult()
 }
@@ -118,17 +119,27 @@ class LumixBleManager(context: Context, private val prefs: Prefs, private val lo
     @Volatile private var gatt: BluetoothGatt? = null
     @Volatile private var cachedCreds: WifiCredentials? = null
     @Volatile var pairingSoftApTriggered: Boolean = false; private set
+    @Volatile var isSilentScanning: Boolean = false; private set
+    /**
+     * Suppresses non-essential background BLE writes (GPS/clock) while Wi-Fi SoftAP is booting
+     * and associating on 2.4 GHz to prevent BT/Wi-Fi combo-antenna coexistence contention.
+     */
+    @Volatile var pauseBackgroundWrites: Boolean = false
     @Volatile private var pending: CompletableDeferred<ByteArray>? = null
     @Volatile private var servicesReady: CompletableDeferred<Unit>? = null
     @Volatile private var remoteAck: CompletableDeferred<Int>? = null
     @Volatile private var connectStatus: CompletableDeferred<Int>? = null
     @Volatile private var lastLocation: Location? = null
+    @Volatile private var lastGpsPushElapsedMs: Long = 0L
+    @Volatile private var lastClockSyncElapsedMs: Long = 0L
     private var locationListener: LocationListener? = null
     private var nearbyScanJob: Job? = null
 
     val isReady: Boolean get() = gatt != null && _status.value.link == BleLink.READY
     val isBusy: Boolean
         get() = _status.value.link in setOf(BleLink.SCANNING, BleLink.CONNECTING, BleLink.HANDSHAKE)
+    val isConnectingOrHandshaking: Boolean
+        get() = _status.value.link in setOf(BleLink.CONNECTING, BleLink.HANDSHAKE)
     val currentCredentials: WifiCredentials?
         get() = if (isReady) cachedCreds else null
     val isInPairingMode: Boolean
@@ -170,6 +181,13 @@ class LumixBleManager(context: Context, private val prefs: Prefs, private val lo
 
     private fun setLink(link: BleLink, detail: String? = null) = _status.update { it.copy(link = link, detail = detail) }
 
+    private fun fastScanSettings(): ScanSettings = ScanSettings.Builder()
+        .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
+        .setCallbackType(ScanSettings.CALLBACK_TYPE_ALL_MATCHES)
+        .setMatchMode(ScanSettings.MATCH_MODE_AGGRESSIVE)
+        .setNumOfMatches(ScanSettings.MATCH_NUM_MAX_ADVERTISEMENT)
+        .build()
+
     // ---- Multi-camera Nearby Discovery -----------------------------------------------------
 
     fun startNearbyScan(durationMs: Long = 8_000L) {
@@ -182,7 +200,7 @@ class LumixBleManager(context: Context, private val prefs: Prefs, private val lo
             _scanningNearby.value = true
             val found = LinkedHashMap<String, NearbyCamera>()
             _nearby.value = emptyList()
-            val settings = ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build()
+            val settings = fastScanSettings()
             val cb = object : ScanCallback() {
                 override fun onScanResult(callbackType: Int, result: ScanResult) {
                     val rec = result.scanRecord
@@ -231,13 +249,19 @@ class LumixBleManager(context: Context, private val prefs: Prefs, private val lo
 
     /**
      * Matches by session service UUID, 0x003A manufacturer data, or widened LUMIX name,
-     * never by MAC (the camera rotates its RPA). When [targetSerial] is provided, prioritizes
-     * that exact camera body.
+     * never by MAC (the camera rotates its RPA).
+     *
+     * Foreground scans default to [useHardwareFilters] = false (unfiltered software matching with
+     * `MATCH_MODE_AGGRESSIVE`), eliminating the 3.0s stall caused by Qualcomm/ColorOS controllers
+     * dropping empty `0x003A` manufacturer-data hardware filters. Screen-off background scans pass
+     * [useHardwareFilters] = true to satisfy Android 8+ background scan filter requirements.
      */
     suspend fun scan(
         timeoutMs: Long = 16_000,
         targetSerial: String? = null,
         targetName: String? = null,
+        useHardwareFilters: Boolean = false,
+        silent: Boolean = false,
     ): ScanHit {
         if (!hasPermissions()) throw IOException("缺少蓝牙权限")
         val bt = adapter ?: throw IOException("设备无蓝牙适配器")
@@ -245,80 +269,99 @@ class LumixBleManager(context: Context, private val prefs: Prefs, private val lo
         val scanner = bt.bluetoothLeScanner ?: throw IOException("BLE 扫描器不可用")
         val wantSerial = MultiCameraPolicy.normalizeSerial(targetSerial)
         val wantName = targetName?.trim()?.takeIf { it.isNotEmpty() }
-        setLink(BleLink.SCANNING, "正在搜索 Lumix 蓝牙广播…")
-        log("BLE scan (uuid 054ac620 | mfr 0x003A${wantSerial?.let { " | target=$it" } ?: ""})")
-        val filters = listOf(
-            ScanFilter.Builder().setServiceUuid(ParcelUuid(LumixBleProtocol.SERVICE_SESSION)).build(),
-            ScanFilter.Builder().setManufacturerData(LumixBleProtocol.MANUFACTURER_ID, ByteArray(0)).build(),
+        val startedMs = SystemClock.elapsedRealtime()
+        if (!silent) {
+            setLink(BleLink.SCANNING, "正在搜索 Lumix 蓝牙广播…")
+        } else {
+            isSilentScanning = true
+        }
+        log(
+            "BLE scan (${if (useHardwareFilters) "hw-filter" else "fast-sw"}${if (silent) " silent" else ""}" +
+                "${wantSerial?.let { " | target=$it" } ?: ""})",
         )
-        val settings = ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build()
-        val hit = withTimeoutOrNull(timeoutMs) {
-            suspendCancellableCoroutine { cont ->
-                var fallbackJob: Job? = null
-                var widened = false
-                val cb = object : ScanCallback() {
-                    override fun onScanResult(callbackType: Int, result: ScanResult) {
-                        val rec = result.scanRecord
-                        val mfr = rec?.getManufacturerSpecificData(LumixBleProtocol.MANUFACTURER_ID)
-                        val hasUuid = rec?.serviceUuids?.any { it.uuid == LumixBleProtocol.SERVICE_SESSION } == true
-                        val name = rec?.deviceName ?: runCatching { result.device.name }.getOrNull()
-                        val hasName = LumixCameraModel.isLumixName(name)
-                        if (mfr == null && !hasUuid && !hasName) return
-                        val ad = LumixBleProtocol.parseManufacturerPayload(mfr)
-                        val adSerial = MultiCameraPolicy.normalizeSerial(ad?.serial)
+        val filters = if (useHardwareFilters) {
+            listOf(
+                ScanFilter.Builder().setServiceUuid(ParcelUuid(LumixBleProtocol.SERVICE_SESSION)).build(),
+                ScanFilter.Builder().setManufacturerData(LumixBleProtocol.MANUFACTURER_ID, ByteArray(0)).build(),
+            )
+        } else {
+            null
+        }
+        val settings = fastScanSettings()
+        val hit = try {
+            withTimeoutOrNull(timeoutMs) {
+                suspendCancellableCoroutine { cont ->
+                    var fallbackJob: Job? = null
+                    var widened = !useHardwareFilters
+                    val cb = object : ScanCallback() {
+                        override fun onScanResult(callbackType: Int, result: ScanResult) {
+                            val rec = result.scanRecord
+                            val mfr = rec?.getManufacturerSpecificData(LumixBleProtocol.MANUFACTURER_ID)
+                            val hasUuid = rec?.serviceUuids?.any { it.uuid == LumixBleProtocol.SERVICE_SESSION } == true
+                            val name = rec?.deviceName ?: runCatching { result.device.name }.getOrNull()
+                            val hasName = LumixCameraModel.isLumixName(name)
+                            if (mfr == null && !hasUuid && !hasName) return
+                            val ad = LumixBleProtocol.parseManufacturerPayload(mfr)
+                            val adSerial = MultiCameraPolicy.normalizeSerial(ad?.serial)
 
-                        if (wantSerial != null && adSerial != null && adSerial != wantSerial) {
-                            LumixHub.onNearbyCameraObserved(name, adSerial, ad?.state)
-                            return
-                        }
-                        if (wantSerial == null && wantName != null && name != null &&
-                            !name.equals(wantName, ignoreCase = true) &&
-                            !name.contains(wantName, ignoreCase = true) &&
-                            !wantName.contains(name, ignoreCase = true)
-                        ) {
-                            return
+                            if (wantSerial != null && adSerial != null && adSerial != wantSerial) {
+                                LumixHub.onNearbyCameraObserved(name, adSerial, ad?.state)
+                                return
+                            }
+                            if (wantSerial == null && wantName != null && name != null &&
+                                !name.equals(wantName, ignoreCase = true) &&
+                                !name.contains(wantName, ignoreCase = true) &&
+                                !wantName.contains(name, ignoreCase = true)
+                            ) {
+                                return
+                            }
+
+                            if (cont.isActive) {
+                                fallbackJob?.cancel()
+                                runCatching { scanner.stopScan(this) }
+                                cont.resume(ScanHit(result.device, name, ad))
+                            }
                         }
 
-                        if (cont.isActive) {
+                        override fun onScanFailed(errorCode: Int) {
+                            log("BLE scan failed: $errorCode")
+                            if (widened) return
+                            widened = true
                             fallbackJob?.cancel()
                             runCatching { scanner.stopScan(this) }
-                            cont.resume(ScanHit(result.device, name, ad))
+                            runCatching { scanner.startScan(null, settings, this) }
                         }
                     }
-
-                    override fun onScanFailed(errorCode: Int) {
-                        log("BLE scan failed: $errorCode")
-                        if (widened) return
-                        widened = true
+                    cont.invokeOnCancellation {
                         fallbackJob?.cancel()
-                        runCatching { scanner.stopScan(this) }
-                        runCatching { scanner.startScan(null, settings, this) }
-                    }
-                }
-                cont.invokeOnCancellation {
-                    fallbackJob?.cancel()
-                    runCatching { scanner.stopScan(cb) }
-                }
-                scanner.startScan(filters, settings, cb)
-                // Some Qualcomm/ColorOS controllers silently drop empty manufacturer-data filters:
-                // widen to unfiltered software matching after 3.0s if no hardware hit arrived yet.
-                fallbackJob = scope.launch {
-                    delay(minOf(3000L, timeoutMs / 2))
-                    if (cont.isActive && !widened) {
-                        widened = true
-                        log("BLE widening scan (software filter)")
                         runCatching { scanner.stopScan(cb) }
-                        runCatching { scanner.startScan(null, settings, cb) }
+                    }
+                    scanner.startScan(filters, settings, cb)
+                    if (useHardwareFilters) {
+                        fallbackJob = scope.launch {
+                            delay(minOf(2500L, timeoutMs / 2))
+                            if (cont.isActive && !widened) {
+                                widened = true
+                                log("BLE widening scan (software filter)")
+                                runCatching { scanner.stopScan(cb) }
+                                runCatching { scanner.startScan(null, settings, cb) }
+                            }
+                        }
                     }
                 }
             }
+        } finally {
+            if (silent) isSilentScanning = false
         }
         if (hit == null) {
-            setLink(BleLink.ERROR, "not found")
+            if (!silent) {
+                setLink(BleLink.ERROR, "not found")
+            }
             throw IOException("未发现附近 Lumix 蓝牙广播，请确认相机蓝牙已开启且未处于 Wi-Fi 菜单")
         }
+        val elapsedMs = SystemClock.elapsedRealtime() - startedMs
         val cleanSerial = MultiCameraPolicy.normalizeSerial(hit.advert?.serial)
-        log("BLE found ${hit.name ?: "?"} ${hit.device.address} state=${hit.advert?.state} serial=$cleanSerial")
+        log("BLE found ${hit.name ?: "?"} ${hit.device.address} in ${elapsedMs}ms state=${hit.advert?.state} serial=$cleanSerial")
         _status.update { it.copy(deviceName = hit.name, serial = cleanSerial, advertState = hit.advert?.state) }
         return hit
     }
@@ -458,9 +501,10 @@ class LumixBleManager(context: Context, private val prefs: Prefs, private val lo
 
     // ---- Connect + handshake ---------------------------------------------------------------
 
-    suspend fun connect(device: BluetoothDevice) {
+    suspend fun connect(device: BluetoothDevice, silent: Boolean = false) {
         disconnect()
-        setLink(BleLink.CONNECTING, "正在建立蓝牙 GATT 连接…")
+        if (!silent) setLink(BleLink.CONNECTING, "正在建立蓝牙 GATT 连接…")
+        else setLink(BleLink.CONNECTING, null)
         val ready = CompletableDeferred<Unit>()
         servicesReady = ready
         log("GATT connect ${device.address}")
@@ -481,15 +525,18 @@ class LumixBleManager(context: Context, private val prefs: Prefs, private val lo
             }
         } catch (e: Exception) {
             disconnect()
-            setLink(BleLink.ERROR, "蓝牙连接失败：${e.message}")
+            if (!silent) {
+                setLink(BleLink.ERROR, "蓝牙连接失败：${e.message}")
+            }
             throw IOException("蓝牙 GATT 连接失败: ${e.message}")
         }
         runCatching { op("mtu") { it.requestMtu(247) } }
     }
 
     /** CCCDs → MEI0 id → device name → challenge → SSID → password. */
-    suspend fun handshake(): WifiCredentials {
-        setLink(BleLink.HANDSHAKE, "正在完成 MEI0 握手与密钥同步…")
+    suspend fun handshake(silent: Boolean = false): WifiCredentials {
+        if (!silent) setLink(BleLink.HANDSHAKE, "正在完成 MEI0 握手与密钥同步…")
+        else setLink(BleLink.HANDSHAKE, null)
         for (u in LumixBleProtocol.NOTIFY_CHARS) enableNotify(u)
         val seed = prefs.clientSeed
         write(LumixBleProtocol.CHAR_CLIENT_ID, LumixBleProtocol.clientId(seed))
@@ -521,6 +568,8 @@ class LumixBleManager(context: Context, private val prefs: Prefs, private val lo
         targetSerial: String? = null,
         targetName: String? = null,
         timeoutMs: Long = 16_000,
+        useHardwareFilters: Boolean = false,
+        silent: Boolean = false,
     ): WifiCredentials = linkLock.withLock {
         val cur = _status.value
         val existing = cachedCreds
@@ -528,9 +577,15 @@ class LumixBleManager(context: Context, private val prefs: Prefs, private val lo
             log("BLE already ready (${cur.deviceName ?: existing.ssid}), reusing active GATT")
             return@withLock existing
         }
-        val hit = scan(timeoutMs = timeoutMs, targetSerial = targetSerial, targetName = targetName)
-        connect(hit.device)
-        handshake()
+        val hit = scan(
+            timeoutMs = timeoutMs,
+            targetSerial = targetSerial,
+            targetName = targetName,
+            useHardwareFilters = useHardwareFilters,
+            silent = silent,
+        )
+        connect(hit.device, silent = silent)
+        handshake(silent = silent)
     }
 
     /**
@@ -565,9 +620,10 @@ class LumixBleManager(context: Context, private val prefs: Prefs, private val lo
      * - If BLE remote shutter mode is active, exits it (`0x03`) first so the camera releases its radio.
      * - When `pairing == true` or `isInPairingMode`, sends `0d6f1880=0x01` + `e182ec40=0x05`.
      * - Otherwise sends `0d6f1880=0x01` + `e182ec40=0x03` (`CONNECT_MODE_RECONNECT`) and listens
-     *   briefly (1000ms) for an explicit `e182ec41 == 0x01` rejection. Per Panasonic Image App
-     *   (`GuidanceMenuActivity`), powered-on SoftAP wake does NOT require a `0x00` notify — once
-     *   `e182ec40=0x03` is accepted without `0x01`, the camera immediately boots its SoftAP.
+     *   briefly (400ms) for an immediate `e182ec41 == 0x01` rejection. On DC-TX3, `0x00` does not
+     *   arrive until after Wi-Fi `req_acc` succeeds and `CHAR_CAMERA_IP` reads all zeros for SoftAP,
+     *   so we skip the wasted extra 800ms + IP read and return [WakeWifiResult.Ready] with the
+     *   exact [WakeWifiResult.Ready.wakeSentElapsedMs] timestamp for precise SoftAP scan pacing.
      */
     suspend fun wakeWifi(pairing: Boolean): WakeWifiResult {
         if (!isReady) return WakeWifiResult.Timeout
@@ -577,7 +633,8 @@ class LumixBleManager(context: Context, private val prefs: Prefs, private val lo
             delay(250)
         }
         if (pairing || isInPairingMode) {
-            return WakeWifiResult.Ready(triggerPairingSoftAp())
+            val ip = triggerPairingSoftAp()
+            return WakeWifiResult.Ready(ip = ip, wakeSentElapsedMs = SystemClock.elapsedRealtime())
         }
         val st = CompletableDeferred<Int>()
         connectStatus = st
@@ -590,13 +647,14 @@ class LumixBleManager(context: Context, private val prefs: Prefs, private val lo
                     byteArrayOf(LumixBleProtocol.CONNECT_MODE_RECONNECT),
                 )
             }
-            val code = withTimeoutOrNull(1200) { st.await() }
+            val wakeSentMs = SystemClock.elapsedRealtime()
+            val code = withTimeoutOrNull(400) { st.await() }
             if (code == 1) {
                 log("Camera reports: cannot remote wake-up / busy (0x01)")
                 return WakeWifiResult.RemoteWakeDisabled
             }
             log("BLE Wi-Fi wake accepted (notify=${code ?: "none/SoftAP booting"})")
-            return WakeWifiResult.Ready(readCameraIpSafe())
+            return WakeWifiResult.Ready(ip = null, wakeSentElapsedMs = wakeSentMs)
         } finally {
             connectStatus = null
         }
@@ -610,6 +668,8 @@ class LumixBleManager(context: Context, private val prefs: Prefs, private val lo
         gatt = null
         cachedCreds = null
         pairingSoftApTriggered = false
+        lastGpsPushElapsedMs = 0L
+        lastClockSyncElapsedMs = 0L
         stopLocation()
         _status.update { it.copy(link = BleLink.OFF, detail = null, remoteActive = false, gpsPushing = false) }
     }
@@ -624,7 +684,7 @@ class LumixBleManager(context: Context, private val prefs: Prefs, private val lo
             LumixBleProtocol.CHAR_GPS_REQUEST -> when (b0) {
                 LumixBleProtocol.GPS_REQ_START -> { _status.update { it.copy(gpsPushing = true) }; startLocation(); scope.launch { pushLastFix() } }
                 LumixBleProtocol.GPS_REQ_STOP -> _status.update { it.copy(gpsPushing = false) }
-                LumixBleProtocol.GPS_REQ_LAST_FIX -> scope.launch { pushLastFix() }
+                LumixBleProtocol.GPS_REQ_LAST_FIX -> scope.launch { pushLastFix(force = true) }
             }
             LumixBleProtocol.CHAR_CONNECT_STATUS -> connectStatus?.complete(b0)
             LumixBleProtocol.CHAR_REMOTE_ACK -> remoteAck?.complete(b0)
@@ -636,19 +696,31 @@ class LumixBleManager(context: Context, private val prefs: Prefs, private val lo
 
     // ---- Clock + GPS -----------------------------------------------------------------------
 
-    suspend fun syncClock() {
+    suspend fun syncClock(force: Boolean = false) {
         if (!has(LumixBleProtocol.CHAR_CLOCK_DATA)) return
+        if (pauseBackgroundWrites && !force) return
+        val nowElapsed = SystemClock.elapsedRealtime()
+        if (!force && lastClockSyncElapsedMs > 0L && (nowElapsed - lastClockSyncElapsedMs) < CLOCK_SYNC_COOLDOWN_MS) {
+            return
+        }
+        lastClockSyncElapsedMs = nowElapsed
         write(LumixBleProtocol.CHAR_CLOCK_DATA, LumixBleProtocol.clockPacket(System.currentTimeMillis(), TimeZone.getDefault()))
         _status.update { it.copy(clockSyncedAt = System.currentTimeMillis()) }
     }
 
-    private suspend fun pushLastFix() {
+    private suspend fun pushLastFix(force: Boolean = false) {
         val loc = lastLocation ?: bestLastKnown() ?: return
-        push(loc)
+        push(loc, force = force)
     }
 
-    private suspend fun push(loc: Location) {
+    private suspend fun push(loc: Location, force: Boolean = false) {
         if (!has(LumixBleProtocol.CHAR_GPS_DATA)) return
+        if (pauseBackgroundWrites) return
+        val nowElapsed = SystemClock.elapsedRealtime()
+        if (!force && lastGpsPushElapsedMs > 0L && (nowElapsed - lastGpsPushElapsedMs) < GPS_PUSH_MIN_INTERVAL_MS) {
+            return
+        }
+        lastGpsPushElapsedMs = nowElapsed
         val alt = if (loc.hasAltitude()) loc.altitude else null
         runCatching { write(LumixBleProtocol.CHAR_GPS_DATA, LumixBleProtocol.gpsPacket(loc.time, loc.latitude, loc.longitude, alt)) }
             .onSuccess { _status.update { it.copy(gpsSentAt = System.currentTimeMillis()) } }
@@ -661,7 +733,9 @@ class LumixBleManager(context: Context, private val prefs: Prefs, private val lo
             val alt = if (loc.hasAltitude()) loc.altitude else null
             LumixHub.gpsTrack.record(loc.latitude, loc.longitude, alt, loc.time)
         }
-        if (_status.value.gpsPushing && isReady) scope.launch { push(loc) }
+        if (_status.value.gpsPushing && isReady && !pauseBackgroundWrites) {
+            scope.launch { push(loc) }
+        }
     }
 
     @SuppressLint("MissingPermission")
@@ -669,8 +743,8 @@ class LumixBleManager(context: Context, private val prefs: Prefs, private val lo
         if (!hasLocation()) return null
         val lm = ctx.getSystemService(LocationManager::class.java) ?: return null
         val providers = buildList {
-            add(LocationManager.GPS_PROVIDER)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) add(LocationManager.FUSED_PROVIDER)
+            add(LocationManager.GPS_PROVIDER)
             add(LocationManager.NETWORK_PROVIDER)
             add(LocationManager.PASSIVE_PROVIDER)
         }
@@ -684,7 +758,13 @@ class LumixBleManager(context: Context, private val prefs: Prefs, private val lo
         val l = LocationListener { onLocation(it) }
         locationListener = l
         bestLastKnown()?.let(::onLocation)
-        val providers = lm.getProviders(true).filter { it == LocationManager.GPS_PROVIDER || it == LocationManager.NETWORK_PROVIDER || it == LocationManager.PASSIVE_PROVIDER || it == "fused" }
+        val enabled = lm.getProviders(true)
+        // Prefer single FUSED_PROVIDER on Android 12+ to avoid 4x burst BLE writes on every fix tick.
+        val providers = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && LocationManager.FUSED_PROVIDER in enabled) {
+            listOf(LocationManager.FUSED_PROVIDER)
+        } else {
+            enabled.filter { it == LocationManager.GPS_PROVIDER || it == LocationManager.NETWORK_PROVIDER }
+        }
         for (p in providers) runCatching { lm.requestLocationUpdates(p, 5000L, 0f, l, Looper.getMainLooper()) }
         log("GPS listening: ${providers.joinToString()}")
     }
@@ -731,6 +811,9 @@ class LumixBleManager(context: Context, private val prefs: Prefs, private val lo
     private fun UUID.short() = toString().substring(0, 8)
 
     companion object {
+        private const val GPS_PUSH_MIN_INTERVAL_MS = 5_000L
+        private const val CLOCK_SYNC_COOLDOWN_MS = 10_000L
+
         /**
          * Pure policy deciding whether an active `BleLink.READY` GATT connection should be reused
          * instead of tearing down and rescanning (prevents double-tap scan timeouts on DC-TX3).

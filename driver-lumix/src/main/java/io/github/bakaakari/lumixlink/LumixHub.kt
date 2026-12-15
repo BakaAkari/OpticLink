@@ -2,10 +2,12 @@ package io.github.bakaakari.lumixlink
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.os.SystemClock
 import io.github.bakaakari.lumixlink.protocol.AccessResult
 import io.github.bakaakari.lumixlink.protocol.CameraProfile
 import io.github.bakaakari.lumixlink.protocol.CullFlag
 import io.github.bakaakari.lumixlink.protocol.LumixBleProtocol
+import io.github.bakaakari.lumixlink.protocol.LumixCameraModel
 import io.github.bakaakari.lumixlink.protocol.LumixUpnpBrowser
 import io.github.bakaakari.lumixlink.protocol.LumixWifiClient
 import io.github.bakaakari.lumixlink.protocol.MultiCameraPolicy
@@ -16,6 +18,7 @@ import io.github.bakaakari.lumixlink.service.BoundCameraNetwork
 import io.github.bakaakari.lumixlink.service.CameraWifiConnector
 import io.github.bakaakari.lumixlink.service.GpsTrackStore
 import io.github.bakaakari.lumixlink.service.LumixBleManager
+import io.github.bakaakari.lumixlink.service.PreferredWifiBand
 import io.github.bakaakari.lumixlink.service.SdCardImporter
 import io.github.bakaakari.lumixlink.service.WakeWifiResult
 import io.github.bakaakari.lumixlink.service.WifiCredentials
@@ -54,6 +57,10 @@ data class WifiStatus(
 /** Process-wide owner of multi-camera profiles, decoupled BLE & Wi-Fi tracks, culling & GPS track. */
 @SuppressLint("StaticFieldLeak")
 object LumixHub {
+    private const val PREWARM_COOLDOWN_MS = 12_000L
+    private const val SOFTAP_BOOT_GRACE_FAST_MS = 3_600L
+    private const val SOFTAP_BOOT_GRACE_FIRST_MS = 5_000L
+
     lateinit var appContext: Context; private set
     lateinit var prefs: Prefs; private set
     lateinit var ble: LumixBleManager; private set
@@ -91,8 +98,10 @@ object LumixHub {
     private val connectLock = Mutex()
     private var connectJob: Job? = null
     private var bleJob: Job? = null
+    private var prewarmJob: Job? = null
     private var wifiHintJob: Job? = null
     private var lastAutoSwitchMs = 0L
+    @Volatile private var lastPrewarmElapsedMs = 0L
     @Volatile private var activeImporter: SdCardImporter? = null
 
     val activeCamera: CameraProfile?
@@ -124,6 +133,8 @@ object LumixHub {
     fun selectCamera(cameraId: String) {
         if (_cameras.value.none { it.id == cameraId }) return
         if (_activeCameraId.value == cameraId) return
+        prewarmJob?.cancel()
+        prewarmJob = null
         _activeCameraId.value = cameraId
         prefs.activeCameraId = cameraId
         _cameras.value = MultiCameraPolicy.sortForSwitcher(_cameras.value, cameraId)
@@ -163,10 +174,17 @@ object LumixHub {
     }
 
     /**
-     * Merges a BLE or Wi-Fi handshake into the saved garage without wiping existing BLE serials
-     * or previously decrypted Wi-Fi passwords when a later Wi-Fi session passes an empty password.
+     * Merges a BLE or Wi-Fi handshake into the saved garage without wiping existing BLE serials,
+     * BSSID/band hints, or previously decrypted Wi-Fi passwords when a later Wi-Fi session passes
+     * an empty password.
      */
-    fun recordCameraHandshake(creds: WifiCredentials, host: String, paired: Boolean) {
+    fun recordCameraHandshake(
+        creds: WifiCredentials,
+        host: String,
+        paired: Boolean,
+        bssid: String? = null,
+        frequencyMhz: Int? = null,
+    ) {
         val prevList = _cameras.value
         val existingMatch = prevList.firstOrNull { cur ->
             val normSer = MultiCameraPolicy.normalizeSerial(creds.serial)
@@ -183,6 +201,8 @@ object LumixHub {
             host = host.ifBlank { Prefs.DEFAULT_HOST },
             paired = paired,
             lastSeenMs = System.currentTimeMillis(),
+            bssid = bssid,
+            frequencyMhz = frequencyMhz,
         )
         val (updated, merged) = MultiCameraPolicy.upsert(prevList, incoming)
         prefs.saveCameras(updated)
@@ -266,7 +286,7 @@ object LumixHub {
         }
     }
 
-    // ---- Foreground Active Camera Wi-Fi Detection ------------------------------------------
+    // ---- Foreground Active Camera Wi-Fi Detection & Silent BLE Pre-warm --------------------
 
     /**
      * Checks whether the phone is currently joined to a LUMIX camera SoftAP in system Wi-Fi
@@ -290,6 +310,40 @@ object LumixHub {
         }
     }
 
+    /**
+     * Quietly pre-connects BLE when the Hub enters the foreground and a paired camera is saved,
+     * so tapping "Wi-Fi 联机" immediately wakes the camera's SoftAP with zero BLE wait.
+     * Never surfaces an error banner if the camera is powered off.
+     */
+    fun prewarmBleIfPaired() {
+        if (!::appContext.isInitialized) return
+        if (ble.isReady || ble.isBusy || ble.isSilentScanning) return
+        if (_wifi.value.link in setOf(WifiLink.JOINING, WifiLink.PAIRING, WifiLink.CONNECTED)) return
+        if (!ble.isBluetoothReady()) return
+        val cam = activeCamera ?: return
+        if (!cam.paired || cam.serial.isNullOrBlank()) return
+        val now = SystemClock.elapsedRealtime()
+        if (lastPrewarmElapsedMs > 0L && (now - lastPrewarmElapsedMs) < PREWARM_COOLDOWN_MS) return
+        if (prewarmJob?.isActive == true) return
+        lastPrewarmElapsedMs = now
+        prewarmJob = scope.launch {
+            runCatching {
+                ble.link(
+                    targetSerial = cam.serial,
+                    timeoutMs = 8_000,
+                    useHardwareFilters = false,
+                    silent = true,
+                )
+            }.onSuccess { creds ->
+                log.add("BLE pre-warmed (${creds.deviceName ?: creds.ssid})")
+            }.onFailure { err ->
+                if (err !is CancellationException) {
+                    log.add("BLE pre-warm skipped: ${err.message}")
+                }
+            }
+        }
+    }
+
     fun clearWifiError() {
         if (_wifi.value.link == WifiLink.ERROR) {
             _wifi.update { it.copy(link = WifiLink.OFF, detail = null, step = null) }
@@ -301,6 +355,9 @@ object LumixHub {
         connectJob = null
         bleJob?.cancel()
         bleJob = null
+        prewarmJob?.cancel()
+        prewarmJob = null
+        ble.pauseBackgroundWrites = false
         if (_wifi.value.link in setOf(WifiLink.JOINING, WifiLink.PAIRING)) {
             closeSession()
         }
@@ -330,6 +387,25 @@ object LumixHub {
         }
     }
 
+    private fun preferredBandForCamera(cam: CameraProfile?, ssid: String?, deviceName: String?): PreferredWifiBand {
+        val wifi24Only = LumixCameraModel.isWifi24GhzOnly(deviceName, cam?.name, ssid, cam?.ssid)
+        return CameraWifiConnector.preferredBandFor(cam?.frequencyMhz, wifi24Only)
+    }
+
+    private fun canUseFastScanRetry(cam: CameraProfile?, isPairing: Boolean): Boolean =
+        !isPairing && (cam?.bssid != null || cam?.frequencyMhz != null || cam?.paired == true)
+
+    private fun resolveWifiMetadata(
+        connector: CameraWifiConnector,
+        net: BoundCameraNetwork?,
+        expectedSsid: String? = null,
+    ): Pair<String?, Int?> {
+        if (net == null) return null to null
+        if (net.bssid != null && net.frequencyMhz != null) return net.bssid to net.frequencyMhz
+        val (bssid, freq) = connector.inspectWifiMetadata(net.network, expectedSsid = expectedSsid)
+        return (net.bssid ?: bssid) to (net.frequencyMhz ?: freq)
+    }
+
     /**
      * Completes Panasonic's mandatory 2-stage initial Bluetooth registration over Wi-Fi:
      * 1. Writes `0d6f1880=0x01` + `e182ec40=0x05` to raise the temporary pairing SoftAP.
@@ -343,53 +419,70 @@ object LumixHub {
         closeSession()
         val defaultHost = activeCamera?.host?.ifBlank { Prefs.DEFAULT_HOST } ?: prefs.lastHost.ifBlank { Prefs.DEFAULT_HOST }
         val connector = CameraWifiConnector(appContext, log::add)
-        setWifi(WifiLink.JOINING, creds.ssid, step = "首次蓝牙配对：正在通知相机开启配对 Wi-Fi…")
-        val ip = ble.triggerPairingSoftAp()
-        val host = ip ?: defaultHost
-        setWifi(
-            WifiLink.JOINING,
-            creds.ssid,
-            step = "相机正在启动配对热点 ${creds.ssid}，请在系统弹窗点「连接」完成配对…",
-        )
-        delay(2000)
-        val net = try {
-            connector.connect(creds.ssid, creds.password, host)
-        } catch (e: Exception) {
-            throw IllegalStateException(
-                "首次蓝牙配对需连一次相机热点「${creds.ssid}」以完成注册（密码已自动读取）。请点「Wi-Fi 联机」重试，或在系统 Wi-Fi 连上 ${creds.ssid} 后返回。",
-                e,
+        ble.pauseBackgroundWrites = true
+        try {
+            setWifi(WifiLink.JOINING, creds.ssid, step = "首次蓝牙配对：正在通知相机开启配对 Wi-Fi…")
+            val ip = ble.triggerPairingSoftAp()
+            val wakeSentMs = SystemClock.elapsedRealtime()
+            val host = ip ?: defaultHost
+            setWifi(
+                WifiLink.JOINING,
+                creds.ssid,
+                step = "相机正在启动配对热点 ${creds.ssid}，请在系统弹窗点「连接」完成配对…",
             )
+            val remainingBootMs = (SOFTAP_BOOT_GRACE_FIRST_MS - (SystemClock.elapsedRealtime() - wakeSentMs)).coerceAtLeast(0L)
+            if (remainingBootMs > 0L) delay(remainingBootMs)
+            val band = preferredBandForCamera(activeCamera, creds.ssid, creds.deviceName)
+            val net = try {
+                connector.connect(
+                    ssid = creds.ssid,
+                    passphrase = creds.password,
+                    host = host,
+                    preferredBand = band,
+                    fastScanRetry = false,
+                )
+            } catch (e: Exception) {
+                throw IllegalStateException(
+                    "首次蓝牙配对需连一次相机热点「${creds.ssid}」以完成注册（密码已自动读取）。请点「Wi-Fi 联机」重试，或在系统 Wi-Fi 连上 ${creds.ssid} 后返回。",
+                    e,
+                )
+            }
+            val info = openSession(
+                host = host,
+                httpPort = 80,
+                upnpPort = LumixUpnpBrowser.DEFAULT_PORT,
+                net = net,
+                ssid = creds.ssid,
+                allowRegistrationOnlyClose = true,
+            )
+            val (bssid, freq) = resolveWifiMetadata(connector, net, expectedSsid = creds.ssid)
+            ble.markPairingCompleted()
+            prefs.paired = true
+            recordCameraHandshake(
+                creds.copy(deviceName = info.cameraName ?: creds.deviceName),
+                host = host,
+                paired = true,
+                bssid = bssid,
+                frequencyMhz = freq,
+            )
+            log.add("BLE initial pairing completed via Wi-Fi req_acc (${info.cameraName ?: creds.ssid})")
+        } finally {
+            ble.pauseBackgroundWrites = false
         }
-        val info = openSession(
-            host = host,
-            httpPort = 80,
-            upnpPort = LumixUpnpBrowser.DEFAULT_PORT,
-            net = net,
-            ssid = creds.ssid,
-            allowRegistrationOnlyClose = true,
-        )
-        ble.markPairingCompleted()
-        prefs.paired = true
-        recordCameraHandshake(
-            creds.copy(deviceName = info.cameraName ?: creds.deviceName),
-            host = host,
-            paired = true,
-        )
-        log.add("BLE initial pairing completed via Wi-Fi req_acc (${info.cameraName ?: creds.ssid})")
     }
 
     /**
      * Primary Wi-Fi Track ("Wi-Fi 联机"):
      * 1. Already on camera Wi-Fi in system settings → bind & `openSession()` immediately.
-     * 2. BLE is ALREADY ready (or camera is paired & phone Bluetooth is on) → wake the camera's
-     *    SoftAP over BLE (`0d6f1880=0x01` + `e182ec40=0x03`, zero buttons pressed on camera!),
-     *    then auto-join SoftAP with the decrypted password and open the `cam.cgi` session!
-     *    If BLE scan finds no ad (e.g. camera is already in `Fn4` Wi-Fi menu), falls through
-     *    gracefully to Step 3 direct SoftAP join.
-     * 3. Saved camera SSID → join SoftAP directly.
+     * 2. BLE is ALREADY ready (pre-warmed or manual) or camera is paired & phone Bluetooth is on
+     *    → wake SoftAP over BLE (`0d6f1880=0x01` + `e182ec40=0x03`, zero buttons pressed on camera),
+     *    pause competing 2.4 GHz BLE GPS writes, join SoftAP with BSSID pinning + fast
+     *    anti-10/20s-cliff retry, and open `cam.cgi` immediately without eager `playmode` switch.
+     * 3. Saved camera SSID → join SoftAP directly (works when camera Wi-Fi is already on via Fn4).
      * 4. No saved camera yet → open QR / Manual Wi-Fi entry.
      */
     fun connectWifi(onNeedManualOrQr: () -> Unit) = launchConnect {
+        val connectStartMs = SystemClock.elapsedRealtime()
         closeSession()
         val host = activeCamera?.host?.ifBlank { Prefs.DEFAULT_HOST } ?: prefs.lastHost.ifBlank { Prefs.DEFAULT_HOST }
         val connector = CameraWifiConnector(appContext, log::add)
@@ -409,21 +502,30 @@ object LumixHub {
                 prefetchedModel = existing.modelNumber,
                 prefetchedFirmware = existing.firmVersion,
             )
+            val (bssid, freq) = resolveWifiMetadata(connector, existing.bound, expectedSsid = existing.ssid)
             persistWifiProfile(
                 ssid = existing.ssid ?: info.cameraName ?: activeCamera?.ssid ?: prefs.lastSsid,
                 password = activeCamera?.let { prefs.getCameraPassword(it.id) } ?: prefs.lastPassword.orEmpty(),
                 displayName = info.cameraName ?: existing.ssid ?: existing.modelNumber ?: existing.modelName,
                 host = host,
+                bssid = bssid,
+                frequencyMhz = freq,
             )
             return@launchConnect
         }
 
-        // Step 2: Zero-touch BLE SoftAP wake (reuse live BLE, or opportunistically connect paired camera)
+        // Step 2: Zero-touch BLE SoftAP wake (reuse pre-warmed BLE, join in-progress GATT, or fast-scan)
+        if (ble.isSilentScanning && !ble.isConnectingOrHandshaking) {
+            prewarmJob?.cancel()
+            prewarmJob = null
+        }
         val cam = activeCamera
         var bleCreds = ble.currentCredentials
         if ((!ble.isReady || bleCreds == null) && cam != null && cam.paired && cam.serial != null && ble.isBluetoothReady()) {
             setWifi(WifiLink.JOINING, cam.ssid, step = "正在通过蓝牙唤醒相机 Wi-Fi（无需操作相机）…")
-            bleCreds = runCatching { ble.link(targetSerial = cam.serial, timeoutMs = 6_000) }.getOrNull()
+            bleCreds = runCatching {
+                ble.link(targetSerial = cam.serial, timeoutMs = 9_000, useHardwareFilters = false)
+            }.getOrNull()
             if (bleCreds == null) {
                 log.add("Opportunistic BLE wake scan missed (camera may already be in Wi-Fi menu); trying direct SoftAP")
                 ble.clearError()
@@ -432,51 +534,98 @@ object LumixHub {
 
         if (ble.isReady && bleCreds != null) {
             val wasPairing = ble.isInPairingMode
-            setWifi(
-                WifiLink.JOINING,
-                bleCreds.ssid,
-                step = if (wasPairing) "正在完成蓝牙配对的 Wi-Fi 注册…" else "正在通过蓝牙唤醒相机 Wi-Fi（${bleCreds.ssid}）…",
-            )
-            when (val wake = ble.wakeWifi(pairing = wasPairing)) {
-                is WakeWifiResult.Ready -> {
-                    val wakeHost = wake.ip ?: host
-                    setWifi(
-                        WifiLink.JOINING,
-                        bleCreds.ssid,
-                        step = "已唤醒相机热点 ${bleCreds.ssid}，等待启动并接入…",
-                    )
-                    delay(2200)
-                    val net = connector.connect(bleCreds.ssid, bleCreds.password, wakeHost)
-                    val info = openSession(
-                        host = wakeHost,
-                        httpPort = 80,
-                        upnpPort = LumixUpnpBrowser.DEFAULT_PORT,
-                        net = net,
-                        ssid = bleCreds.ssid,
-                        allowRegistrationOnlyClose = wasPairing,
-                    )
-                    if (wasPairing) ble.markPairingCompleted()
-                    prefs.paired = true
-                    recordCameraHandshake(
-                        bleCreds.copy(deviceName = info.cameraName ?: bleCreds.deviceName),
-                        host = wakeHost,
-                        paired = true,
-                    )
-                    return@launchConnect
+            val savedCam = activeCamera
+            val band = preferredBandForCamera(savedCam, bleCreds.ssid, bleCreds.deviceName)
+            val savedBssid = savedCam?.bssid
+            val canFastRetry = canUseFastScanRetry(savedCam, isPairing = wasPairing)
+            ble.pauseBackgroundWrites = true
+            try {
+                setWifi(
+                    WifiLink.JOINING,
+                    bleCreds.ssid,
+                    step = if (wasPairing) "正在完成蓝牙配对的 Wi-Fi 注册…" else "正在通过蓝牙唤醒相机 Wi-Fi（${bleCreds.ssid}）…",
+                )
+                when (val wake = ble.wakeWifi(pairing = wasPairing)) {
+                    is WakeWifiResult.Ready -> {
+                        val wakeHost = wake.ip ?: host
+                        setWifi(
+                            WifiLink.JOINING,
+                            bleCreds.ssid,
+                            step = "已唤醒相机热点 ${bleCreds.ssid}，正在快速接入…",
+                        )
+                        val targetGraceMs = if (canFastRetry) SOFTAP_BOOT_GRACE_FAST_MS else SOFTAP_BOOT_GRACE_FIRST_MS
+                        val elapsedSinceWake = if (wake.wakeSentElapsedMs > 0L) {
+                            SystemClock.elapsedRealtime() - wake.wakeSentElapsedMs
+                        } else {
+                            0L
+                        }
+                        val remainingGraceMs = (targetGraceMs - elapsedSinceWake).coerceAtLeast(0L)
+                        if (remainingGraceMs > 0L) {
+                            delay(remainingGraceMs)
+                        }
+                        val net = connector.connect(
+                            ssid = bleCreds.ssid,
+                            passphrase = bleCreds.password,
+                            host = wakeHost,
+                            bssid = savedBssid,
+                            preferredBand = band,
+                            fastScanRetry = canFastRetry,
+                            skipExistingProbe = true,
+                        )
+                        val info = openSession(
+                            host = wakeHost,
+                            httpPort = 80,
+                            upnpPort = LumixUpnpBrowser.DEFAULT_PORT,
+                            net = net,
+                            ssid = bleCreds.ssid,
+                            allowRegistrationOnlyClose = wasPairing,
+                        )
+                        val (bssid, freq) = resolveWifiMetadata(connector, net, expectedSsid = bleCreds.ssid)
+                        if (wasPairing) ble.markPairingCompleted()
+                        prefs.paired = true
+                        recordCameraHandshake(
+                            bleCreds.copy(deviceName = info.cameraName ?: bleCreds.deviceName),
+                            host = wakeHost,
+                            paired = true,
+                            bssid = bssid,
+                            frequencyMhz = freq,
+                        )
+                        val totalMs = SystemClock.elapsedRealtime() - connectStartMs
+                        log.add("Wi-Fi session ready in ${totalMs}ms (bssid=${bssid ?: "?"}, freq=${freq ?: 0}MHz)")
+                        return@launchConnect
+                    }
+                    WakeWifiResult.RemoteWakeDisabled -> {
+                        throw IllegalStateException(
+                            "相机拒绝远程拉起 Wi-Fi（可能处于菜单/回放界面，或关机状态下未开启「设置 → 蓝牙 → 远程唤醒」）。请返回相机拍摄画面后重试，或按 Fn4 开启 Wi-Fi。",
+                        )
+                    }
+                    WakeWifiResult.Timeout -> {
+                        log.add("BLE wakeWifi timed out; trying direct SoftAP connect for ${bleCreds.ssid}")
+                        setWifi(WifiLink.JOINING, bleCreds.ssid, step = "正在加入相机热点 ${bleCreds.ssid}…")
+                        val net = connector.connect(
+                            ssid = bleCreds.ssid,
+                            passphrase = bleCreds.password,
+                            host = host,
+                            bssid = savedBssid,
+                            preferredBand = band,
+                            fastScanRetry = canFastRetry,
+                            skipExistingProbe = true,
+                        )
+                        val info = openSession(host, 80, LumixUpnpBrowser.DEFAULT_PORT, net, bleCreds.ssid)
+                        val (bssid, freq) = resolveWifiMetadata(connector, net, expectedSsid = bleCreds.ssid)
+                        persistWifiProfile(
+                            bleCreds.ssid,
+                            bleCreds.password,
+                            info.cameraName ?: bleCreds.deviceName ?: bleCreds.ssid,
+                            host,
+                            bssid = bssid,
+                            frequencyMhz = freq,
+                        )
+                        return@launchConnect
+                    }
                 }
-                WakeWifiResult.RemoteWakeDisabled -> {
-                    throw IllegalStateException(
-                        "相机拒绝远程拉起 Wi-Fi（可能处于菜单/回放界面，或关机状态下未开启「设置 → 蓝牙 → 远程唤醒」）。请返回相机拍摄画面后重试，或按 Fn4 开启 Wi-Fi。",
-                    )
-                }
-                WakeWifiResult.Timeout -> {
-                    log.add("BLE wakeWifi timed out; trying direct SoftAP connect for ${bleCreds.ssid}")
-                    setWifi(WifiLink.JOINING, bleCreds.ssid, step = "正在加入相机热点 ${bleCreds.ssid}…")
-                    val net = connector.connect(bleCreds.ssid, bleCreds.password, host)
-                    val info = openSession(host, 80, LumixUpnpBrowser.DEFAULT_PORT, net, bleCreds.ssid)
-                    persistWifiProfile(bleCreds.ssid, bleCreds.password, info.cameraName ?: bleCreds.deviceName ?: bleCreds.ssid, host)
-                    return@launchConnect
-                }
+            } finally {
+                ble.pauseBackgroundWrites = false
             }
         }
 
@@ -485,10 +634,27 @@ object LumixHub {
         if (savedSsid != null) {
             val camHost = cam?.host?.ifBlank { host } ?: host
             val savedPass = cam?.let { prefs.getCameraPassword(it.id) } ?: prefs.lastPassword.orEmpty()
+            val band = preferredBandForCamera(cam, savedSsid, cam?.name)
             setWifi(WifiLink.JOINING, savedSsid, step = "正在加入相机热点 $savedSsid…")
-            val net = connector.connect(savedSsid, savedPass, camHost)
+            val net = connector.connect(
+                ssid = savedSsid,
+                passphrase = savedPass,
+                host = camHost,
+                bssid = cam?.bssid,
+                preferredBand = band,
+                fastScanRetry = canUseFastScanRetry(cam, isPairing = false),
+                skipExistingProbe = true,
+            )
             val info = openSession(camHost, 80, LumixUpnpBrowser.DEFAULT_PORT, net, savedSsid)
-            persistWifiProfile(savedSsid, savedPass, info.cameraName ?: cam?.name ?: savedSsid, camHost)
+            val (bssid, freq) = resolveWifiMetadata(connector, net, expectedSsid = savedSsid)
+            persistWifiProfile(
+                savedSsid,
+                savedPass,
+                info.cameraName ?: cam?.name ?: savedSsid,
+                camHost,
+                bssid = bssid,
+                frequencyMhz = freq,
+            )
             return@launchConnect
         }
 
@@ -509,43 +675,70 @@ object LumixHub {
         targetName: String? = null,
     ) = launchConnect {
         closeSession()
-        setWifi(WifiLink.JOINING, null, step = "正在通过蓝牙连接相机…")
-        val creds = ble.link(targetSerial = targetSerial, targetName = targetName)
-        val isPairing = pairing || ble.isInPairingMode || (activeCamera?.paired != true && !prefs.paired)
-        setWifi(WifiLink.JOINING, creds.ssid, step = if (isPairing) "正在通知相机启动配对 Wi-Fi…" else "正在唤醒相机 Wi-Fi…")
-        val wake = ble.wakeWifi(isPairing)
-        when (wake) {
-            is WakeWifiResult.RemoteWakeDisabled -> {
-                recordCameraHandshake(creds, host = prefs.lastHost, paired = true)
-                throw IllegalStateException(
-                    "蓝牙已连接（快门/时钟已就绪），但相机当前界面拒绝远程拉起 Wi-Fi。请退出相机菜单回到拍摄画面，或按 Fn4 后点「Wi-Fi 联机」。",
-                )
+        val connector = CameraWifiConnector(appContext, log::add)
+        ble.pauseBackgroundWrites = true
+        try {
+            setWifi(WifiLink.JOINING, null, step = "正在通过蓝牙连接相机…")
+            val creds = ble.link(targetSerial = targetSerial, targetName = targetName)
+            val isPairing = pairing || ble.isInPairingMode || (activeCamera?.paired != true && !prefs.paired)
+            setWifi(WifiLink.JOINING, creds.ssid, step = if (isPairing) "正在通知相机启动配对 Wi-Fi…" else "正在唤醒相机 Wi-Fi…")
+            val wake = ble.wakeWifi(isPairing)
+            when (wake) {
+                is WakeWifiResult.RemoteWakeDisabled -> {
+                    recordCameraHandshake(creds, host = prefs.lastHost, paired = true)
+                    throw IllegalStateException(
+                        "蓝牙已连接（快门/时钟已就绪），但相机当前界面拒绝远程拉起 Wi-Fi。请退出相机菜单回到拍摄画面，或按 Fn4 后点「Wi-Fi 联机」。",
+                    )
+                }
+                is WakeWifiResult.Timeout -> {
+                    recordCameraHandshake(creds, host = prefs.lastHost, paired = true)
+                    throw IllegalStateException("蓝牙已连接，但等待相机拉起 Wi-Fi 超时。请打开相机「Fn4 → 遥控拍摄与查看」后点「Wi-Fi 联机」。")
+                }
+                is WakeWifiResult.Ready -> {
+                    val host = wake.ip ?: Prefs.DEFAULT_HOST
+                    val savedCam = activeCamera
+                    val savedBssid = savedCam?.bssid
+                    val canFastRetry = canUseFastScanRetry(savedCam, isPairing = isPairing)
+                    val band = preferredBandForCamera(savedCam, creds.ssid, creds.deviceName)
+                    setWifi(WifiLink.JOINING, creds.ssid, step = "正在加入相机热点 ${creds.ssid}，请在系统弹窗点「连接」…")
+                    val targetGraceMs = if (canFastRetry) SOFTAP_BOOT_GRACE_FAST_MS else SOFTAP_BOOT_GRACE_FIRST_MS
+                    val elapsedSinceWake = if (wake.wakeSentElapsedMs > 0L) {
+                        SystemClock.elapsedRealtime() - wake.wakeSentElapsedMs
+                    } else {
+                        0L
+                    }
+                    val remainingGraceMs = (targetGraceMs - elapsedSinceWake).coerceAtLeast(0L)
+                    if (remainingGraceMs > 0L) delay(remainingGraceMs)
+                    val net = connector.connect(
+                        ssid = creds.ssid,
+                        passphrase = creds.password,
+                        host = host,
+                        bssid = savedBssid,
+                        preferredBand = band,
+                        fastScanRetry = canFastRetry,
+                    )
+                    val info = openSession(
+                        host = host,
+                        httpPort = 80,
+                        upnpPort = LumixUpnpBrowser.DEFAULT_PORT,
+                        net = net,
+                        ssid = creds.ssid,
+                        allowRegistrationOnlyClose = isPairing,
+                    )
+                    val (bssid, freq) = resolveWifiMetadata(connector, net, expectedSsid = creds.ssid)
+                    if (isPairing) ble.markPairingCompleted()
+                    prefs.paired = true
+                    recordCameraHandshake(
+                        creds.copy(deviceName = info.cameraName ?: creds.deviceName),
+                        host = host,
+                        paired = true,
+                        bssid = bssid,
+                        frequencyMhz = freq,
+                    )
+                }
             }
-            is WakeWifiResult.Timeout -> {
-                recordCameraHandshake(creds, host = prefs.lastHost, paired = true)
-                throw IllegalStateException("蓝牙已连接，但等待相机拉起 Wi-Fi 超时。请打开相机「Fn4 → 遥控拍摄与查看」后点「Wi-Fi 联机」。")
-            }
-            is WakeWifiResult.Ready -> {
-                val host = wake.ip ?: Prefs.DEFAULT_HOST
-                setWifi(WifiLink.JOINING, creds.ssid, step = "正在加入相机热点 ${creds.ssid}，请在系统弹窗点「连接」…")
-                delay(2200)
-                val net = CameraWifiConnector(appContext, log::add).connect(creds.ssid, creds.password, host)
-                val info = openSession(
-                    host = host,
-                    httpPort = 80,
-                    upnpPort = LumixUpnpBrowser.DEFAULT_PORT,
-                    net = net,
-                    ssid = creds.ssid,
-                    allowRegistrationOnlyClose = isPairing,
-                )
-                if (isPairing) ble.markPairingCompleted()
-                prefs.paired = true
-                recordCameraHandshake(
-                    creds.copy(deviceName = info.cameraName ?: creds.deviceName),
-                    host = host,
-                    paired = true,
-                )
-            }
+        } finally {
+            ble.pauseBackgroundWrites = false
         }
     }
 
@@ -575,6 +768,10 @@ object LumixHub {
             log.add("BLE already connected (${st.deviceName ?: st.serial}), keeping active link")
             return
         }
+        if (ble.isSilentScanning && !ble.isConnectingOrHandshaking) {
+            prewarmJob?.cancel()
+            prewarmJob = null
+        }
         bleJob?.cancel()
         bleJob = scope.launch {
             runCatching { ble.link(targetSerial = targetSerial, targetName = targetName) }
@@ -589,6 +786,8 @@ object LumixHub {
     }
 
     fun disconnectBleOnly() {
+        prewarmJob?.cancel()
+        prewarmJob = null
         bleJob?.cancel()
         bleJob = null
         ble.disconnect()
@@ -614,19 +813,30 @@ object LumixHub {
         } else {
             prefs.lastSsid = cleanSsid
             if (password.isNotEmpty()) prefs.lastPassword = password
-            connector.connect(cleanSsid, password, cleanHost)
+            val band = preferredBandForCamera(activeCamera, cleanSsid, null)
+            connector.connect(cleanSsid, password, cleanHost, preferredBand = band)
         }
         val info = openSession(cleanHost, 80, LumixUpnpBrowser.DEFAULT_PORT, net, cleanSsid.ifBlank { prefs.lastSsid })
         val resolvedSsid = cleanSsid.ifBlank { info.cameraName ?: prefs.lastSsid }
+        val (bssid, freq) = resolveWifiMetadata(connector, net, expectedSsid = resolvedSsid)
         persistWifiProfile(
             ssid = resolvedSsid,
             password = password,
             displayName = info.cameraName ?: resolvedSsid,
             host = cleanHost,
+            bssid = bssid,
+            frequencyMhz = freq,
         )
     }
 
-    private fun persistWifiProfile(ssid: String?, password: String, displayName: String?, host: String) {
+    private fun persistWifiProfile(
+        ssid: String?,
+        password: String,
+        displayName: String?,
+        host: String,
+        bssid: String? = null,
+        frequencyMhz: Int? = null,
+    ) {
         val cleanSsid = ssid?.trim()?.takeIf { it.isNotEmpty() } ?: "LUMIX Wi-Fi"
         val cleanName = displayName?.trim()?.takeIf { it.isNotEmpty() } ?: cleanSsid
         prefs.lastHost = host
@@ -635,6 +845,8 @@ object LumixHub {
             WifiCredentials(ssid = cleanSsid, password = password, deviceName = cleanName, serial = null),
             host = host,
             paired = true,
+            bssid = bssid,
+            frequencyMhz = frequencyMhz,
         )
     }
 
@@ -645,14 +857,13 @@ object LumixHub {
     )
 
     /**
-     * Opens a verified `cam.cgi` session:
-     * 1. Polls `req_acc` and rejects `upload`-only transfer mode immediately.
-     * 2. Fetches UPnP `/Lumix/Server0/ddd`, sends `device_name`, subscribes `CMS_event`, enables RAW.
-     * 3. Requires a real `<state>` XML response from `mode=getstate` BEFORE transitioning to
-     *    `WifiLink.CONNECTED` (prevents false green states when port 80 closes).
-     *    When [allowRegistrationOnlyClose] is true (initial BLE pairing), a `req_acc == GRANTED`
-     *    followed by `err_reject` on `getstate` means the camera finished pairing and closed its
-     *    temporary pairing SoftAP — return cleanly without error!
+     * Opens a verified `cam.cgi` session on the fastest possible critical path:
+     * 1. Fast-polls `req_acc` (150ms initial interval) and rejects `upload`-only mode immediately.
+     * 2. Immediately verifies a real `<state>` XML response from `mode=getstate`, seeds `s.mode`
+     *    (avoiding the 4.25s eager `camcmd=playmode` switch!), and transitions to `CONNECTED`
+     *    + starts keep-alive right away.
+     * 3. Defers non-blocking metadata/options (`setDeviceName`, `enableRawSend`, UPnP `ddd`,
+     *    `CMS_event`) onto a background coroutine once the session is live.
      */
     private suspend fun openSession(
         host: String,
@@ -676,7 +887,7 @@ object LumixHub {
             )
         }
         val udn = LumixBleProtocol.clientUdn(prefs.clientSeed)
-        when (s.client.requestAccess(udn, prefs.deviceName, pollMs = 700)) {
+        when (s.client.requestAccess(udn, prefs.deviceName, pollMs = 150)) {
             AccessResult.GRANTED -> log.add("req_acc granted (${s.client.lastGrantedCameraName ?: "ok"}, mode=${s.client.lastGrantedMode ?: "default"})")
             AccessResult.WRONG_MODE -> {
                 net?.release(); bound = null
@@ -692,33 +903,26 @@ object LumixHub {
             }
         }
 
-        _wifi.update { it.copy(step = "正在读取机身信息与校验会话…") }
-        val ddd = if (prefetchedModel == null) runCatching { s.upnp.fetchDeviceDescription() }.getOrNull() else null
-        runCatching { s.client.setDeviceName(prefs.deviceName) }
-        runCatching { s.upnp.subscribeEvent("/Server0/CMS_event") }
-        val capModel = runCatching { LumixWifiClient.parseCapabilityModel(s.client.capability().body) }.getOrNull()
-        runCatching { s.client.enableRawSend() }
-
+        _wifi.update { it.copy(step = "正在校验相机状态…") }
         // Gate CONNECTED strictly on a real <state> XML response so closed-port failures are never masked.
         val initialState = runCatching { s.client.getState() }.getOrNull()
             ?: run {
-                delay(350)
+                delay(250)
                 runCatching { s.client.getState() }.getOrNull()
             }
-        val modelNumber = prefetchedModel ?: ddd?.modelNumber ?: capModel
-        val firmVersion = prefetchedFirmware ?: ddd?.firmVersion
-        val resolvedName = s.client.lastGrantedCameraName ?: ddd?.friendlyName ?: ssid ?: modelNumber
+        val resolvedName = s.client.lastGrantedCameraName ?: ssid ?: prefetchedModel
 
         if (initialState == null) {
             net?.release(); bound = null
             if (allowRegistrationOnlyClose) {
                 log.add("Pairing registration completed; camera closed temporary pairing SoftAP cleanly")
                 _wifi.update { WifiStatus(link = WifiLink.OFF, ssid = resolvedName) }
-                return SessionInfo(cameraName = resolvedName, modelNumber = modelNumber, firmVersion = firmVersion)
+                return SessionInfo(cameraName = resolvedName, modelNumber = prefetchedModel, firmVersion = prefetchedFirmware)
             }
             throw IllegalStateException("相机未返回有效状态，请确认相机处于「遥控拍摄与查看」模式且未断开 Wi-Fi")
         }
 
+        s.seedMode(initialState.camMode)
         _activeCameraWifiHint.value = null
         _wifi.update {
             it.copy(
@@ -726,8 +930,8 @@ object LumixHub {
                 detail = null,
                 step = null,
                 ssid = resolvedName ?: it.ssid,
-                modelNumber = modelNumber,
-                firmVersion = firmVersion,
+                modelNumber = prefetchedModel ?: it.modelNumber,
+                firmVersion = prefetchedFirmware ?: it.firmVersion,
                 battery = initialState.battery,
                 remain = initialState.remainCapacity,
                 camMode = initialState.camMode,
@@ -737,7 +941,6 @@ object LumixHub {
         }
         _session.value = s
 
-        runCatching { s.ensureMode("play") }
         s.startKeepAlive(scope, onState = { st ->
             _wifi.update {
                 it.copy(
@@ -756,7 +959,35 @@ object LumixHub {
                 setWifi(WifiLink.ERROR, "与相机 Wi-Fi 心跳中断，请检查相机是否退出联机界面", step = null)
             }
         })
-        return SessionInfo(cameraName = resolvedName, modelNumber = modelNumber, firmVersion = firmVersion)
+
+        // Post-connect background metadata & capability setup (does not block CONNECTED or Live View)
+        scope.launch {
+            if (_session.value !== s) return@launch
+            runCatching { s.client.setDeviceName(prefs.deviceName) }
+            if (_session.value !== s) return@launch
+            runCatching { s.client.enableRawSend() }
+            if (_session.value !== s) return@launch
+            val ddd = if (prefetchedModel == null) runCatching { s.upnp.fetchDeviceDescription() }.getOrNull() else null
+            if (_session.value !== s) return@launch
+            runCatching { s.upnp.subscribeEvent("/Server0/CMS_event") }
+            val capModel = if (prefetchedModel == null && ddd?.modelNumber == null && _session.value === s) {
+                runCatching { LumixWifiClient.parseCapabilityModel(s.client.capability().body) }.getOrNull()
+            } else {
+                null
+            }
+            val modelNumber = prefetchedModel ?: ddd?.modelNumber ?: capModel
+            val firmVersion = prefetchedFirmware ?: ddd?.firmVersion
+            if (_session.value === s && (modelNumber != null || firmVersion != null)) {
+                _wifi.update { cur ->
+                    cur.copy(
+                        modelNumber = modelNumber ?: cur.modelNumber,
+                        firmVersion = firmVersion ?: cur.firmVersion,
+                    )
+                }
+            }
+        }
+
+        return SessionInfo(cameraName = resolvedName, modelNumber = prefetchedModel, firmVersion = prefetchedFirmware)
     }
 
     private fun closeSession() {
@@ -781,6 +1012,9 @@ object LumixHub {
     fun disconnectAll() = scope.launch {
         connectJob?.cancel()
         bleJob?.cancel()
+        prewarmJob?.cancel()
+        prewarmJob = null
+        ble.pauseBackgroundWrites = false
         connectLock.withLock {
             closeSession()
             ble.disconnect()

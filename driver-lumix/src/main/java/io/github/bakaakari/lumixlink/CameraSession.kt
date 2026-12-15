@@ -33,13 +33,21 @@ class CameraSession(
     private val modeLock = Mutex()
     private var keepAliveJob: Job? = null
 
+    /** Seeds known camera mode from initial `getstate` to avoid redundant mode switches. */
+    fun seedMode(initialMode: String?) {
+        val norm = initialMode?.trim()?.lowercase()
+        if (norm == "play" || norm == "rec") {
+            mode = norm
+        }
+    }
+
     /**
      * Switches play/rec only when needed; leaving rec always stops the stream first.
      * Retries when the camera returns `err_busy` during rapid mode transitions (verified on DC-TX3).
      */
     suspend fun ensureMode(target: String) = modeLock.withLock {
         if (mode == target) return@withLock
-        if (target == "play") runCatching { client.stopStream() }
+        if (target == "play" && mode == "rec") runCatching { client.stopStream() }
         repeat(3) { attempt ->
             val r = if (target == "play") client.playMode() else client.recMode()
             if (r.ok) {

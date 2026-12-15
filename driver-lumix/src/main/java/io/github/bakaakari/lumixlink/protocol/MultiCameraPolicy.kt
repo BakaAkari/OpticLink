@@ -15,6 +15,8 @@ data class CameraProfile(
     val host: String = DEFAULT_HOST,
     val paired: Boolean = false,
     val lastSeenMs: Long = 0L,
+    val bssid: String? = null,
+    val frequencyMhz: Int? = null,
 ) {
     val spec: LumixCameraSpec? get() = LumixCameraModel.identifyAny(name, ssid)
     val displayName: String get() = LumixCameraModel.displayTitle(name, ssid)
@@ -27,6 +29,8 @@ data class CameraProfile(
 
 object MultiCameraPolicy {
     const val AUTO_SWITCH_COOLDOWN_MS = 5_000L
+    private val BSSID_REGEX = Regex("^[0-9a-f]{2}(:[0-9a-f]{2}){5}$")
+    private val INVALID_BSSIDS = setOf("00:00:00:00:00:00", "02:00:00:00:00:00", "ff:ff:ff:ff:ff:ff")
 
     /** Derives a stable, RPA-immune profile key from serial, SSID, or fallback name. */
     fun cameraKey(serial: String?, ssid: String?, fallbackName: String? = null): String {
@@ -43,6 +47,16 @@ object MultiCameraPolicy {
         return cleaned?.takeIf { it.length >= 6 }
     }
 
+    /** Validates and normalizes a unicast Wi-Fi AP BSSID (rejects placeholder/broadcast MACs). */
+    fun normalizeBssid(bssid: String?): String? {
+        val cleaned = bssid?.trim()?.lowercase() ?: return null
+        if (!BSSID_REGEX.matches(cleaned)) return null
+        if (cleaned in INVALID_BSSIDS) return null
+        val firstOctet = cleaned.substring(0, 2).toIntOrNull(16) ?: return null
+        if (firstOctet and 0x01 != 0) return null // multicast/broadcast
+        return cleaned
+    }
+
     /**
      * Merges a newly observed or updated camera into the saved list.
      * If a profile already matches by `id`, `serial`, or `ssid`, updates it in-place
@@ -51,6 +65,8 @@ object MultiCameraPolicy {
     fun upsert(existing: List<CameraProfile>, incoming: CameraProfile): Pair<List<CameraProfile>, CameraProfile> {
         val normSerial = normalizeSerial(incoming.serial)
         val normSsid = incoming.ssid?.trim()?.takeIf { it.isNotEmpty() }
+        val normBssid = normalizeBssid(incoming.bssid)
+        val normFreq = incoming.frequencyMhz?.takeIf { it in 2400..7125 }
         val matchIdx = existing.indexOfFirst { cur ->
             cur.id == incoming.id ||
                 (normSerial != null && normalizeSerial(cur.serial) == normSerial) ||
@@ -61,6 +77,8 @@ object MultiCameraPolicy {
                 id = cameraKey(normSerial, normSsid, incoming.name),
                 serial = normSerial,
                 ssid = normSsid,
+                bssid = normBssid,
+                frequencyMhz = normFreq,
             )
             return (existing + canonical) to canonical
         }
@@ -77,6 +95,8 @@ object MultiCameraPolicy {
             host = incoming.host.ifBlank { prev.host },
             paired = prev.paired || incoming.paired,
             lastSeenMs = maxOf(prev.lastSeenMs, incoming.lastSeenMs),
+            bssid = normBssid ?: prev.bssid,
+            frequencyMhz = normFreq ?: prev.frequencyMhz,
         )
         val next = existing.toMutableList().apply { set(matchIdx, merged) }
         return next to merged

@@ -263,6 +263,7 @@ private fun LumixHubBody(
 
     LaunchedEffect(Unit) {
         LumixHub.refreshDetectedCameraWifi()
+        LumixHub.prewarmBleIfPaired()
     }
 
     LaunchedEffect(openManualWifiSignal) {

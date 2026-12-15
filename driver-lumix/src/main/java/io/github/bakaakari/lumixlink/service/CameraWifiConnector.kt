@@ -3,6 +3,7 @@ package io.github.bakaakari.lumixlink.service
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.LinkProperties
+import android.net.MacAddress
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
@@ -10,26 +11,48 @@ import android.net.wifi.WifiInfo
 import android.net.wifi.WifiManager
 import android.net.wifi.WifiNetworkSpecifier
 import android.os.Build
+import android.os.SystemClock
 import io.github.bakaakari.lumixlink.protocol.LumixUpnpBrowser
 import io.github.bakaakari.lumixlink.protocol.LumixWifiClient
+import io.github.bakaakari.lumixlink.protocol.MultiCameraPolicy
 import io.github.bakaakari.lumixlink.protocol.UrlOpener
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.Inet4Address
 import java.net.URL
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
 
 /** A camera Wi-Fi network held for this app only; [release] drops the request and the Wi-Fi lock. */
-class BoundCameraNetwork(val network: Network, private val onRelease: () -> Unit) {
+class BoundCameraNetwork(
+    val network: Network,
+    bssid: String? = null,
+    frequencyMhz: Int? = null,
+    private val onRelease: () -> Unit,
+) {
+    @Volatile var bssid: String? = MultiCameraPolicy.normalizeBssid(bssid)
+        private set
+
+    @Volatile var frequencyMhz: Int? = frequencyMhz?.takeIf { it in 2400..7125 }
+        private set
+
     @Volatile private var released = false
+
+    internal fun updateMetadata(newBssid: String?, newFrequencyMhz: Int?) {
+        MultiCameraPolicy.normalizeBssid(newBssid)?.let { bssid = it }
+        newFrequencyMhz?.takeIf { it in 2400..7125 }?.let { frequencyMhz = it }
+    }
+
     fun release() {
         if (released) return
         released = true
         onRelease()
     }
 }
+
+enum class PreferredWifiBand { ANY, BAND_24_GHZ, BAND_5_GHZ }
 
 data class ExistingCameraWifi(
     val bound: BoundCameraNetwork,
@@ -51,26 +74,44 @@ data class ActiveCameraWifiHint(
  * capability), so the phone keeps its normal internet route and VPN while every camera
  * socket is bound to the returned [Network].
  *
- * When the phone is ALREADY connected to the camera's Wi-Fi in Android system settings
- * (which carries `mMatchLocalOnlySpecifiers=false` on Android 10+), calling
- * `WifiNetworkSpecifier` would conflict with the active system Wi-Fi and fail to match.
- * Therefore we first detect and reuse an already-connected camera Wi-Fi network directly.
+ * Speed optimizations:
+ * 1. Detects & reuses an already-connected camera SoftAP in Android system Wi-Fi settings.
+ * 2. Captures unredacted BSSID & frequency via `NetworkCallback(FLAG_INCLUDE_LOCATION_INFO)`
+ *    on Android 12+ (`onCapabilitiesChanged`) and pins unicast `setBssid` on subsequent joins.
+ *    (Note: `WifiNetworkSpecifier.Builder.setBand` is intentionally NOT called because AOSP
+ *    `WifiNetworkFactory` still rejects it through Android 17 with
+ *    `"Requesting specific frequency bands is not yet supported"`.)
+ * 3. For previously-approved cameras (where Android auto-bypasses the system dialog), uses
+ *    5.5s / 6.0s scan-miss retry windows to break AOSP/OEM `AlarmManager` 10–20s periodic scan
+ *    sleeps while leaving ample headroom for a ~4.4s scan + WPA2 + DHCP join to complete,
+ *    followed by a full unconstrained fallback attempt at the end.
  */
 class CameraWifiConnector(context: Context, private val log: (String) -> Unit) {
     private val ctx = context.applicationContext
     private val cm = ctx.getSystemService(ConnectivityManager::class.java)
     private val wifi = ctx.getSystemService(WifiManager::class.java)
 
+    private data class RequestAttemptResult(
+        val bound: BoundCameraNetwork?,
+        val elapsedMs: Long,
+    )
+
     suspend fun connect(
         ssid: String,
         passphrase: String?,
         host: String = "192.168.54.1",
         timeoutMs: Int = 45_000,
+        bssid: String? = null,
+        @Suppress("UNUSED_PARAMETER") preferredBand: PreferredWifiBand = PreferredWifiBand.ANY,
+        fastScanRetry: Boolean = false,
+        skipExistingProbe: Boolean = false,
     ): BoundCameraNetwork {
         // 1. Reuse already-connected system Wi-Fi if it already matches SSID or hosts the camera
-        probeExistingCameraWifi(host = host, expectedSsid = ssid)?.let { existing ->
-            log("Reusing already-connected camera Wi-Fi (${existing.ssid ?: existing.modelNumber ?: existing.modelName ?: host})")
-            return existing.bound
+        if (!skipExistingProbe) {
+            probeExistingCameraWifi(host = host, expectedSsid = ssid)?.let { existing ->
+                log("Reusing already-connected camera Wi-Fi (${existing.ssid ?: existing.modelNumber ?: existing.modelName ?: host})")
+                return existing.bound
+            }
         }
         findExistingWifiBySsid(ssid)?.let { existing ->
             log("Reusing active system Wi-Fi matching SSID=$ssid")
@@ -81,41 +122,195 @@ class CameraWifiConnector(context: Context, private val log: (String) -> Unit) {
             log("Android 9: join \"$ssid\" in system settings, using the current Wi-Fi")
             return currentWifi(host) ?: throw IOException("Android 9: connect to $ssid in Wi-Fi settings first")
         }
-        val spec = WifiNetworkSpecifier.Builder().setSsid(ssid).apply {
-            if (!passphrase.isNullOrEmpty()) setWpa2Passphrase(passphrase)
-        }.build()
+
+        val cleanBssid = MultiCameraPolicy.normalizeBssid(bssid)
+        if (!fastScanRetry) {
+            // First-time or dialog-possible flow: give enough time for user confirmation AND
+            // OEM inexact AlarmManager periodic scans (which can stretch up to ~20s).
+            val firstWindow = if (cleanBssid != null) {
+                minOf(timeoutMs, 20_000)
+            } else {
+                maxOf(timeoutMs, 30_000)
+            }
+            val first = requestSpecifierOnce(
+                ssid = ssid,
+                passphrase = passphrase,
+                bssid = cleanBssid,
+                timeoutMs = firstWindow,
+                attemptLabel = "single",
+            )
+            first.bound?.let { return it }
+
+            if (cleanBssid != null) {
+                log("Wi-Fi retrying without BSSID filter for $ssid")
+                delay(150)
+                requestSpecifierOnce(
+                    ssid = ssid,
+                    passphrase = passphrase,
+                    bssid = null,
+                    timeoutMs = maxOf(28_000, timeoutMs - firstWindow),
+                    attemptLabel = "fallback",
+                ).bound?.let { return it }
+            }
+            throw IOException("无法加入相机 Wi-Fi ($ssid)，请确认相机已开启「遥控拍摄与查看」")
+        }
+
+        // Approved/dialog-bypassed fast-retry sequence:
+        // Breaks AOSP/ColorOS 10–20s AlarmManager periodic scan sleep if scan #1 finishes
+        // slightly before the camera SoftAP starts broadcasting beacons, while keeping each
+        // window >=5.5s so a hitting scan (~2.4s) + WPA2 + DHCP (~2.0s) never gets cut off.
+        val deadline = SystemClock.elapsedRealtime() + maxOf(timeoutMs, 45_000)
+        val plan = listOf(
+            Triple(cleanBssid, 5_500, "fast#1"),
+            Triple(cleanBssid, 6_000, "fast#2"),
+            Triple(null, 28_000, "fallback"),
+        )
+        var skipPinnedRetry = false
+        for ((idx, step) in plan.withIndex()) {
+            val (stepBssid, windowMs, label) = step
+            if (skipPinnedRetry && stepBssid != null) continue
+            val remaining = (deadline - SystemClock.elapsedRealtime()).toInt()
+            if (remaining < 1_500) break
+            val effectiveTimeout = minOf(windowMs, remaining)
+            val attempt = requestSpecifierOnce(
+                ssid = ssid,
+                passphrase = passphrase,
+                bssid = stepBssid,
+                timeoutMs = effectiveTimeout,
+                attemptLabel = label,
+            )
+            attempt.bound?.let { return it }
+            if (stepBssid != null && attempt.elapsedMs < 500L) {
+                // Specifier rejected immediately by system; jump straight to plain SSID fallback.
+                skipPinnedRetry = true
+            }
+            if (idx < plan.lastIndex) {
+                delay(120)
+            }
+        }
+        throw IOException("无法加入相机 Wi-Fi ($ssid)，请确认相机已开启「遥控拍摄与查看」")
+    }
+
+    private suspend fun requestSpecifierOnce(
+        ssid: String,
+        passphrase: String?,
+        bssid: String?,
+        timeoutMs: Int,
+        attemptLabel: String,
+    ): RequestAttemptResult {
+        val spec = buildSpecifier(ssid, passphrase, bssid)
         val request = NetworkRequest.Builder()
             .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
             .removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
             .setNetworkSpecifier(spec)
             .build()
-        log("Wi-Fi requestNetwork ssid=$ssid")
+        val startedMs = SystemClock.elapsedRealtime()
+        log(
+            "Wi-Fi requestNetwork[$attemptLabel] ssid=$ssid" +
+                "${bssid?.let { " bssid=$it" } ?: ""} timeout=${timeoutMs}ms",
+        )
         return suspendCancellableCoroutine { cont ->
-            var lock: WifiManager.WifiLock? = null
-            val callback = object : ConnectivityManager.NetworkCallback() {
-                override fun onAvailable(network: Network) {
-                    if (!cont.isActive) return
-                    lock = acquireLockSafe()
-                    log("Wi-Fi available: $network")
-                    cont.resume(BoundCameraNetwork(network) {
-                        runCatching { cm.unregisterNetworkCallback(this) }
-                        runCatching { lock?.let { if (it.isHeld) it.release() } }
+            val lockRef = AtomicReference<WifiManager.WifiLock?>()
+            val boundRef = AtomicReference<BoundCameraNetwork?>()
+            val capBssidRef = AtomicReference<String?>()
+            val capFreqRef = AtomicReference<Int?>()
+            lateinit var callback: ConnectivityManager.NetworkCallback
+            callback = createLocationAwareCallback(
+                onAvailable = { network ->
+                    if (!cont.isActive) return@createLocationAwareCallback
+                    val lock = acquireLockSafe()
+                    lockRef.set(lock)
+                    val info = wifiInfoOf(network, expectedSsid = ssid)
+                    val observedBssid = capBssidRef.get()
+                        ?: MultiCameraPolicy.normalizeBssid(info?.bssid)
+                        ?: bssid
+                    val observedFreq = capFreqRef.get() ?: info?.frequency?.takeIf { it in 2400..7125 }
+                    val elapsedMs = SystemClock.elapsedRealtime() - startedMs
+                    val bound = BoundCameraNetwork(
+                        network = network,
+                        bssid = observedBssid,
+                        frequencyMhz = observedFreq,
+                    ) {
+                        runCatching { cm.unregisterNetworkCallback(callback) }
+                        runCatching { lockRef.get()?.let { if (it.isHeld) it.release() } }
                         log("Wi-Fi released: $network")
-                    })
-                }
-
-                override fun onUnavailable() {
-                    if (cont.isActive) cont.resumeWithException(IOException("无法加入相机 Wi-Fi ($ssid)，请确认相机已开启「遥控拍摄与查看」"))
-                    runCatching { cm.unregisterNetworkCallback(this) }
-                }
-
-                override fun onLost(network: Network) {
+                    }
+                    boundRef.set(bound)
+                    // Apply any capabilities update that raced with bound creation.
+                    bound.updateMetadata(capBssidRef.get(), capFreqRef.get())
+                    log(
+                        "Wi-Fi available[$attemptLabel]: $network in ${elapsedMs}ms" +
+                            "${bound.bssid?.let { " bssid=$it" } ?: ""}" +
+                            "${bound.frequencyMhz?.let { " freq=${it}MHz" } ?: ""}",
+                    )
+                    cont.resume(RequestAttemptResult(bound = bound, elapsedMs = elapsedMs))
+                },
+                onCapabilitiesChanged = { _, nc ->
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        val info = nc.transportInfo as? WifiInfo ?: return@createLocationAwareCallback
+                        val nb = MultiCameraPolicy.normalizeBssid(info.bssid)
+                        val nf = info.frequency.takeIf { it in 2400..7125 }
+                        if (nb != null) capBssidRef.set(nb)
+                        if (nf != null) capFreqRef.set(nf)
+                        boundRef.get()?.updateMetadata(nb, nf)
+                    }
+                },
+                onUnavailable = {
+                    val elapsedMs = SystemClock.elapsedRealtime() - startedMs
+                    log("Wi-Fi unavailable[$attemptLabel] after ${elapsedMs}ms")
+                    runCatching { cm.unregisterNetworkCallback(callback) }
+                    if (cont.isActive) cont.resume(RequestAttemptResult(bound = null, elapsedMs = elapsedMs))
+                },
+                onLost = { network ->
                     log("Wi-Fi lost: $network")
-                }
-            }
+                },
+            )
             cont.invokeOnCancellation { runCatching { cm.unregisterNetworkCallback(callback) } }
             cm.requestNetwork(request, callback, timeoutMs)
         }
+    }
+
+    private fun createLocationAwareCallback(
+        onAvailable: (Network) -> Unit,
+        onCapabilitiesChanged: (Network, NetworkCapabilities) -> Unit,
+        onUnavailable: () -> Unit,
+        onLost: (Network) -> Unit,
+    ): ConnectivityManager.NetworkCallback {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            object : ConnectivityManager.NetworkCallback(FLAG_INCLUDE_LOCATION_INFO) {
+                override fun onAvailable(network: Network) = onAvailable(network)
+                override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) =
+                    onCapabilitiesChanged(network, networkCapabilities)
+                override fun onUnavailable() = onUnavailable()
+                override fun onLost(network: Network) = onLost(network)
+            }
+        } else {
+            object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) = onAvailable(network)
+                override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) =
+                    onCapabilitiesChanged(network, networkCapabilities)
+                override fun onUnavailable() = onUnavailable()
+                override fun onLost(network: Network) = onLost(network)
+            }
+        }
+    }
+
+    private fun buildSpecifier(
+        ssid: String,
+        passphrase: String?,
+        bssid: String?,
+    ): WifiNetworkSpecifier = runCatching {
+        WifiNetworkSpecifier.Builder().setSsid(ssid).apply {
+            if (!passphrase.isNullOrEmpty()) setWpa2Passphrase(passphrase)
+            if (bssid != null) {
+                setBssid(MacAddress.fromString(bssid))
+            }
+        }.build()
+    }.getOrElse { err ->
+        log("Wi-Fi specifier hint skipped (${err.message}); falling back to plain SSID")
+        WifiNetworkSpecifier.Builder().setSsid(ssid).apply {
+            if (!passphrase.isNullOrEmpty()) setWpa2Passphrase(passphrase)
+        }.build()
     }
 
     /**
@@ -172,7 +367,12 @@ class CameraWifiConnector(context: Context, private val log: (String) -> Unit) {
 
             if (capModel != null || ddd != null) {
                 val lock = acquireLockSafe()
-                val bound = BoundCameraNetwork(net) {
+                val info = wifiInfoOf(net, expectedSsid = ssid ?: cleanExpected)
+                val bound = BoundCameraNetwork(
+                    network = net,
+                    bssid = MultiCameraPolicy.normalizeBssid(info?.bssid),
+                    frequencyMhz = info?.frequency?.takeIf { it in 2400..7125 },
+                ) {
                     runCatching { lock?.let { if (it.isHeld) it.release() } }
                 }
                 return ExistingCameraWifi(
@@ -194,7 +394,12 @@ class CameraWifiConnector(context: Context, private val log: (String) -> Unit) {
             ssidOf(net)?.equals(want, ignoreCase = true) == true
         } ?: return null
         val lock = acquireLockSafe()
-        return BoundCameraNetwork(match) {
+        val info = wifiInfoOf(match, expectedSsid = want)
+        return BoundCameraNetwork(
+            network = match,
+            bssid = MultiCameraPolicy.normalizeBssid(info?.bssid),
+            frequencyMhz = info?.frequency?.takeIf { it in 2400..7125 },
+        ) {
             runCatching { lock?.let { if (it.isHeld) it.release() } }
         }
     }
@@ -207,7 +412,17 @@ class CameraWifiConnector(context: Context, private val log: (String) -> Unit) {
             matchesHostSubnet(runCatching { cm.getLinkProperties(net) }.getOrNull(), cleanHost)
         } ?: nets.firstOrNull() ?: return null
         val lock = acquireLockSafe()
-        return BoundCameraNetwork(chosen) { runCatching { lock?.let { if (it.isHeld) it.release() } } }
+        val info = wifiInfoOf(chosen, expectedSsid = ssidOf(chosen))
+        return BoundCameraNetwork(
+            network = chosen,
+            bssid = MultiCameraPolicy.normalizeBssid(info?.bssid),
+            frequencyMhz = info?.frequency?.takeIf { it in 2400..7125 },
+        ) { runCatching { lock?.let { if (it.isHeld) it.release() } } }
+    }
+
+    fun inspectWifiMetadata(network: Network, expectedSsid: String? = null): Pair<String?, Int?> {
+        val info = wifiInfoOf(network, expectedSsid = expectedSsid) ?: return null to null
+        return MultiCameraPolicy.normalizeBssid(info.bssid) to info.frequency.takeIf { it in 2400..7125 }
     }
 
     private fun wifiNetworks(): List<Network> {
@@ -215,6 +430,25 @@ class CameraWifiConnector(context: Context, private val log: (String) -> Unit) {
         return cm.allNetworks.filter { n ->
             cm.getNetworkCapabilities(n)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
         }
+    }
+
+    private fun wifiInfoOf(network: Network, expectedSsid: String? = null): WifiInfo? {
+        val capInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            cm.getNetworkCapabilities(network)?.transportInfo as? WifiInfo
+        } else null
+        if (capInfo != null && MultiCameraPolicy.normalizeBssid(capInfo.bssid) != null) {
+            return capInfo
+        }
+        @Suppress("DEPRECATION")
+        val legacyInfo = runCatching { wifi.connectionInfo }.getOrNull()
+        if (legacyInfo != null && MultiCameraPolicy.normalizeBssid(legacyInfo.bssid) != null) {
+            val cleanExpected = stripSsidQuotes(expectedSsid)
+            val legacySsid = stripSsidQuotes(legacyInfo.ssid)
+            if (cleanExpected == null || legacySsid == null || legacySsid.equals(cleanExpected, ignoreCase = true)) {
+                return legacyInfo
+            }
+        }
+        return capInfo ?: legacyInfo
     }
 
     private fun ssidOf(network: Network): String? {
@@ -297,6 +531,13 @@ class CameraWifiConnector(context: Context, private val log: (String) -> Unit) {
             val pb = b.trim().split('.')
             if (pa.size != 4 || pb.size != 4) return false
             return pa[0] == pb[0] && pa[1] == pb[1] && pa[2] == pb[2]
+        }
+
+        fun preferredBandFor(frequencyMhz: Int?, wifi24GhzOnly: Boolean): PreferredWifiBand = when {
+            frequencyMhz != null && frequencyMhz in 2400..2500 -> PreferredWifiBand.BAND_24_GHZ
+            frequencyMhz != null && frequencyMhz in 5000..5900 -> PreferredWifiBand.BAND_5_GHZ
+            wifi24GhzOnly -> PreferredWifiBand.BAND_24_GHZ
+            else -> PreferredWifiBand.ANY
         }
     }
 }

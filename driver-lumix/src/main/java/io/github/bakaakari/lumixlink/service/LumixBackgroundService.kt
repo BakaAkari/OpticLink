@@ -75,7 +75,7 @@ class LumixBackgroundService : Service() {
                     if (!LumixHub.ble.isReady && LumixHub.ble.hasPermissions()) {
                         val active = LumixHub.activeCamera
                         val targetSerial = if (LumixHub.prefs.autoSwitchCamera) null else active?.serial
-                        runCatching { LumixHub.ble.link(targetSerial = targetSerial) }
+                        runCatching { LumixHub.ble.link(targetSerial = targetSerial, useHardwareFilters = true) }
                             .onFailure { LumixHub.log.add("Background BLE: ${it.message}") }
                     }
                     delay(30_000)
@@ -147,7 +147,7 @@ class LumixBackgroundService : Service() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             if (wantBle && canBt) types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
             if ((wantTrack || wantBle) && canLocation) types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
-            if (types == 0 && canBt) types = ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+            if (types == 0 && canBt) types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
         }
         return try {
             ServiceCompat.startForeground(this, NOTIF_ID, notif, types)

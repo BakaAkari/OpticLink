@@ -101,6 +101,8 @@ class Prefs(context: Context) {
                     put("host", c.host)
                     put("paired", c.paired)
                     put("lastSeenMs", c.lastSeenMs)
+                    if (c.bssid != null) put("bssid", c.bssid)
+                    if (c.frequencyMhz != null) put("frequencyMhz", c.frequencyMhz)
                 },
             )
         }
@@ -113,6 +115,7 @@ class Prefs(context: Context) {
             for (i in 0 until arr.length()) {
                 val o = arr.optJSONObject(i) ?: continue
                 val id = o.optString("id").takeIf { it.isNotBlank() } ?: continue
+                val freq = if (o.has("frequencyMhz")) o.optInt("frequencyMhz", 0).takeIf { it in 2400..7125 } else null
                 add(
                     CameraProfile(
                         id = id,
@@ -122,6 +125,8 @@ class Prefs(context: Context) {
                         host = o.optString("host", DEFAULT_HOST).ifBlank { DEFAULT_HOST },
                         paired = o.optBoolean("paired", false),
                         lastSeenMs = o.optLong("lastSeenMs", 0L),
+                        bssid = MultiCameraPolicy.normalizeBssid(o.optString("bssid").takeIf { it.isNotBlank() }),
+                        frequencyMhz = freq,
                     ),
                 )
             }

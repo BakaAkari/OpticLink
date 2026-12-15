@@ -9,6 +9,7 @@ data class LumixCameraSpec(
     val shortCode: String,
     val sensorLabel: String,
     val mountOrLens: String,
+    val wifi24GhzOnly: Boolean = false,
 )
 
 object LumixCameraModel {
@@ -21,26 +22,26 @@ object LumixCameraModel {
     private data class Matcher(val regex: Regex, val spec: LumixCameraSpec)
 
     private val MATCHERS = listOf(
-        // Compact / Travel Zoom (1-inch & Leica DC Vario-Elmar)
+        // Compact / Travel Zoom (1-inch & Leica DC Vario-Elmar — 2.4 GHz Wi-Fi)
         Matcher(
             Regex("(?i)(dc-)?(tx3|zs300|tz300)"),
-            LumixCameraSpec("LUMIX DC-TX3", "TX3", "1\" MOS", "24-360mm"),
+            LumixCameraSpec("LUMIX DC-TX3", "TX3", "1\" MOS", "24-360mm", wifi24GhzOnly = true),
         ),
         Matcher(
             Regex("(?i)(dc-)?(tx2d?|zs200d?|tz200d?|tz202)"),
-            LumixCameraSpec("LUMIX DC-TX2", "TX2", "1\" MOS", "24-360mm"),
+            LumixCameraSpec("LUMIX DC-TX2", "TX2", "1\" MOS", "24-360mm", wifi24GhzOnly = true),
         ),
         Matcher(
             Regex("(?i)(dmc-|dc-)?(tx1|zs100|tz100)"),
-            LumixCameraSpec("LUMIX DMC-TX1", "TX1", "1\" MOS", "25-250mm"),
+            LumixCameraSpec("LUMIX DMC-TX1", "TX1", "1\" MOS", "25-250mm", wifi24GhzOnly = true),
         ),
         Matcher(
             Regex("(?i)(dc-)?lx100m2"),
-            LumixCameraSpec("LUMIX DC-LX100M2", "LX100 II", "M4/3", "24-75mm F1.7"),
+            LumixCameraSpec("LUMIX DC-LX100M2", "LX100 II", "M4/3", "24-75mm F1.7", wifi24GhzOnly = true),
         ),
         Matcher(
             Regex("(?i)(dc-)?fz1000(m?2)"),
-            LumixCameraSpec("LUMIX DC-FZ1000 II", "FZ1000 II", "1\" MOS", "25-400mm"),
+            LumixCameraSpec("LUMIX DC-FZ1000 II", "FZ1000 II", "1\" MOS", "25-400mm", wifi24GhzOnly = true),
         ),
 
         // L-Mount Full Frame S Series
@@ -108,15 +109,15 @@ object LumixCameraModel {
         ),
         Matcher(
             Regex("(?i)(dc-)?gx9\\b"),
-            LumixCameraSpec("LUMIX DC-GX9", "GX9", "M4/3", "MFT"),
+            LumixCameraSpec("LUMIX DC-GX9", "GX9", "M4/3", "MFT", wifi24GhzOnly = true),
         ),
         Matcher(
             Regex("(?i)(dmc-|dc-)?gx8[05]\\b"),
-            LumixCameraSpec("LUMIX DMC-GX85", "GX85", "M4/3", "MFT"),
+            LumixCameraSpec("LUMIX DMC-GX85", "GX85", "M4/3", "MFT", wifi24GhzOnly = true),
         ),
         Matcher(
             Regex("(?i)(dc-)?g100d?\\b"),
-            LumixCameraSpec("LUMIX DC-G100", "G100", "M4/3", "MFT"),
+            LumixCameraSpec("LUMIX DC-G100", "G100", "M4/3", "MFT", wifi24GhzOnly = true),
         ),
     )
 
@@ -134,6 +135,9 @@ object LumixCameraModel {
         }
         return null
     }
+
+    fun isWifi24GhzOnly(vararg candidates: String?): Boolean =
+        identifyAny(*candidates)?.wifi24GhzOnly == true
 
     fun displayTitle(name: String?, ssid: String? = null, fallback: String = "LUMIX Camera"): String {
         identifyAny(name, ssid)?.let { return it.canonicalModel }
