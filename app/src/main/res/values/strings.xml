@@ -1,0 +1,134 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name" translatable="false">Optic Link</string>
+    <string name="optic_brand_optic" translatable="false">OPTIC</string>
+    <string name="optic_brand_link" translatable="false">LINK</string>
+
+    <!-- Tabs -->
+    <string name="optic_tab_hub">Body</string>
+    <string name="optic_tab_reader">Reader</string>
+    <string name="optic_tab_gallery">Gallery</string>
+    <string name="optic_tab_live">Live</string>
+    <string name="optic_tab_shutter">Shutter</string>
+    <string name="optic_tab_settings">Studio</string>
+
+    <!-- Brands -->
+    <string name="optic_brand_fuji" translatable="false">FUJIFILM</string>
+    <string name="optic_brand_lumix" translatable="false">LUMIX</string>
+    <string name="optic_brand_usb">USB-C SD</string>
+
+    <!-- Status Pills -->
+    <string name="optic_state_offline">Standby</string>
+    <string name="optic_state_ble">BLE</string>
+    <string name="optic_state_wifi">Wi-Fi</string>
+    <string name="optic_state_connecting">Linking</string>
+    <string name="optic_state_error">Retry</string>
+    <string name="optic_state_usb_ready">USB-C Ready</string>
+
+    <!-- Hub Actions -->
+    <string name="optic_action_connect_wifi">Wi-Fi Link</string>
+    <string name="optic_action_disconnect">Disconnect</string>
+    <string name="optic_action_ble_link">BLE Only</string>
+    <string name="optic_action_pair_new">Pair</string>
+    <string name="optic_action_import_sd">Import SD</string>
+    <string name="optic_action_open_gallery">Gallery</string>
+    <string name="optic_action_live_view">Live View</string>
+    <string name="optic_action_manual_wifi">Manual Wi-Fi</string>
+    <string name="optic_action_power_off">Power Off</string>
+    <string name="optic_action_cancel">Cancel</string>
+    <string name="optic_action_confirm">Confirm</string>
+    <string name="optic_action_back">Back</string>
+    <string name="optic_action_refresh">Refresh</string>
+    <string name="optic_action_clear">Clear</string>
+    <string name="optic_action_export_gpx">Export GPX</string>
+    <string name="optic_action_backfill_gps">Backfill EXIF</string>
+    <string name="optic_action_trash">Trash</string>
+
+    <!-- Garage Switcher -->
+    <string name="optic_garage_title">Camera Garage</string>
+    <string name="optic_garage_empty_fuji">No Fujifilm paired</string>
+    <string name="optic_garage_empty_lumix">No Lumix paired</string>
+    <string name="optic_garage_scan_lumix">Scan Lumix</string>
+    <string name="optic_garage_add_fuji">Pair Fujifilm</string>
+    <string name="optic_garage_active">ACTIVE</string>
+    <string name="optic_garage_forget">Forget</string>
+
+    <!-- Gallery -->
+    <string name="optic_gallery_camera">Camera</string>
+    <string name="optic_gallery_local">Local</string>
+    <string name="optic_gallery_all">All</string>
+    <string name="optic_gallery_picked">Picked</string>
+    <string name="optic_gallery_photo">Photo</string>
+    <string name="optic_gallery_video">Video</string>
+    <string name="optic_gallery_slot_all">All Slots</string>
+    <string name="optic_gallery_slot1">Slot 1</string>
+    <string name="optic_gallery_slot2">Slot 2</string>
+    <string name="optic_gallery_dl_picked">Download Picked (%1$d)</string>
+    <string name="optic_gallery_import_all">Import New</string>
+    <string name="optic_gallery_empty">No photos</string>
+    <string name="optic_gallery_connect_prompt">Link camera to browse card</string>
+    <string name="optic_gallery_saved_badge">SAVED</string>
+    <string name="optic_gallery_importing">%1$d / %2$d</string>
+
+    <!-- Live View -->
+    <string name="optic_live_start">Start Live</string>
+    <string name="optic_live_stop">Stop</string>
+    <string name="optic_live_hist">HIST</string>
+    <string name="optic_live_qmenu">Q</string>
+    <string name="optic_live_shutter">SHOT</string>
+    <string name="optic_live_rec">REC</string>
+    <string name="optic_live_no_wifi">Connect Lumix Wi-Fi</string>
+
+    <!-- Shutter -->
+    <string name="optic_shutter_single">Single</string>
+    <string name="optic_shutter_timer">Timer</string>
+    <string name="optic_shutter_bulb">Bulb</string>
+    <string name="optic_shutter_interval">Interval</string>
+    <string name="optic_shutter_nd">ND</string>
+    <string name="optic_shutter_ready">HOLD</string>
+    <string name="optic_shutter_fire">SHUTTER</string>
+    <string name="optic_shutter_stop">STOP</string>
+    <string name="optic_shutter_need_link">Link BLE or Wi-Fi</string>
+    <string name="optic_shutter_nd_base">Base</string>
+    <string name="optic_shutter_nd_stops">ND Stops</string>
+    <string name="optic_shutter_nd_apply">Use as Bulb</string>
+
+    <!-- Studio / Settings Pages -->
+    <string name="optic_set_page_devices">Devices</string>
+    <string name="optic_set_page_transfer">Transfer</string>
+    <string name="optic_set_page_system">System</string>
+    <string name="optic_set_auto_connect">Auto BLE</string>
+    <string name="optic_set_geotag">Camera GPS</string>
+    <string name="optic_set_raw">RAW + JPG</string>
+    <string name="optic_set_offline_track">Offline GPS Track</string>
+    <string name="optic_set_auto_switch">Auto Switch Body</string>
+    <string name="optic_set_bg_service">Background Link</string>
+    <string name="optic_set_cache">Image Cache</string>
+    <string name="optic_set_cache_cleared">Cache cleared</string>
+    <string name="optic_set_permissions">Permissions</string>
+    <string name="optic_set_version">Version</string>
+    <string name="optic_set_track_points">%1$d pts</string>
+    <string name="optic_set_backfill_done">Tagged %1$d photos</string>
+    <string name="optic_set_gpx_empty">No track points</string>
+
+    <!-- Viewer / Share -->
+    <string name="optic_viewer_save_jpg">Save JPG</string>
+    <string name="optic_viewer_save_video">Save Video</string>
+    <string name="optic_viewer_saving">Saving…</string>
+    <string name="optic_viewer_busy">Transfer busy</string>
+    <string name="optic_viewer_pick">Pick</string>
+    <string name="optic_viewer_reject">Reject</string>
+    <string name="optic_viewer_share">Share</string>
+    <string name="optic_share_title">Export</string>
+    <string name="optic_share_frame_light">White Frame</string>
+    <string name="optic_share_frame_dark">Obsidian Frame</string>
+    <string name="optic_share_hd">HD</string>
+    <string name="optic_share_original">Original</string>
+    <string name="optic_share_preparing">Preparing…</string>
+    <string name="optic_share_failed">Share failed</string>
+
+    <!-- SD Reader -->
+    <string name="optic_sd_select_folder">Select DCIM / SD</string>
+    <string name="optic_sd_scanning">Scanning SD…</string>
+    <string name="optic_sd_done">Imported %1$d · Skipped %2$d</string>
+</resources>

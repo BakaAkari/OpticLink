@@ -1,0 +1,128 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Tabs -->
+    <string name="optic_tab_hub">机身</string>
+    <string name="optic_tab_reader">读卡</string>
+    <string name="optic_tab_gallery">相册</string>
+    <string name="optic_tab_live">取景</string>
+    <string name="optic_tab_shutter">快门</string>
+    <string name="optic_tab_settings">工作台</string>
+
+    <!-- Brands -->
+    <string name="optic_brand_usb">USB-C 读卡</string>
+
+    <!-- Status Pills -->
+    <string name="optic_state_offline">待机</string>
+    <string name="optic_state_ble">蓝牙就绪</string>
+    <string name="optic_state_wifi">Wi-Fi</string>
+    <string name="optic_state_connecting">连接中</string>
+    <string name="optic_state_error">重试</string>
+    <string name="optic_state_usb_ready">读卡器就绪</string>
+
+    <!-- Hub Actions -->
+    <string name="optic_action_connect_wifi">Wi-Fi 联机</string>
+    <string name="optic_action_disconnect">断开</string>
+    <string name="optic_action_ble_link">仅蓝牙</string>
+    <string name="optic_action_pair_new">配对</string>
+    <string name="optic_action_import_sd">SD 导入</string>
+    <string name="optic_action_open_gallery">相册</string>
+    <string name="optic_action_live_view">实时取景</string>
+    <string name="optic_action_manual_wifi">手动 Wi-Fi</string>
+    <string name="optic_action_power_off">关机</string>
+    <string name="optic_action_cancel">取消</string>
+    <string name="optic_action_confirm">确认</string>
+    <string name="optic_action_back">返回</string>
+    <string name="optic_action_refresh">刷新</string>
+    <string name="optic_action_clear">清空</string>
+    <string name="optic_action_export_gpx">导出 GPX</string>
+    <string name="optic_action_backfill_gps">补写 EXIF</string>
+    <string name="optic_action_trash">回收站</string>
+
+    <!-- Garage Switcher -->
+    <string name="optic_garage_title">机身库</string>
+    <string name="optic_garage_empty_fuji">未配对富士机身</string>
+    <string name="optic_garage_empty_lumix">未配对松下机身</string>
+    <string name="optic_garage_scan_lumix">扫描 Lumix</string>
+    <string name="optic_garage_add_fuji">配对富士</string>
+    <string name="optic_garage_active">当前</string>
+    <string name="optic_garage_forget">移除</string>
+
+    <!-- Gallery -->
+    <string name="optic_gallery_camera">相机卡</string>
+    <string name="optic_gallery_local">本地库</string>
+    <string name="optic_gallery_all">全部</string>
+    <string name="optic_gallery_picked">标星</string>
+    <string name="optic_gallery_photo">照片</string>
+    <string name="optic_gallery_video">视频</string>
+    <string name="optic_gallery_slot_all">双卡</string>
+    <string name="optic_gallery_slot1">卡槽 1</string>
+    <string name="optic_gallery_slot2">卡槽 2</string>
+    <string name="optic_gallery_dl_picked">下载标星 (%1$d)</string>
+    <string name="optic_gallery_import_all">导入新增</string>
+    <string name="optic_gallery_empty">暂无影像</string>
+    <string name="optic_gallery_connect_prompt">联机浏览存储卡</string>
+    <string name="optic_gallery_saved_badge">已存</string>
+    <string name="optic_gallery_importing">%1$d / %2$d</string>
+
+    <!-- Live View -->
+    <string name="optic_live_start">开启取景</string>
+    <string name="optic_live_stop">停止</string>
+    <string name="optic_live_hist">直方图</string>
+    <string name="optic_live_qmenu">Q 菜单</string>
+    <string name="optic_live_shutter">拍照</string>
+    <string name="optic_live_rec">录像</string>
+    <string name="optic_live_no_wifi">请先连接 Lumix Wi-Fi</string>
+
+    <!-- Shutter -->
+    <string name="optic_shutter_single">单拍</string>
+    <string name="optic_shutter_timer">定时</string>
+    <string name="optic_shutter_bulb">B 门</string>
+    <string name="optic_shutter_interval">间隔</string>
+    <string name="optic_shutter_nd">ND 换算</string>
+    <string name="optic_shutter_ready">长按</string>
+    <string name="optic_shutter_fire">快门</string>
+    <string name="optic_shutter_stop">停止</string>
+    <string name="optic_shutter_need_link">需先蓝牙或 Wi-Fi 联机</string>
+    <string name="optic_shutter_nd_base">无滤镜</string>
+    <string name="optic_shutter_nd_stops">ND 档位</string>
+    <string name="optic_shutter_nd_apply">设为 B 门</string>
+
+    <!-- Studio / Settings Pages -->
+    <string name="optic_set_page_devices">设备</string>
+    <string name="optic_set_page_transfer">传输</string>
+    <string name="optic_set_page_system">系统</string>
+    <string name="optic_set_auto_connect">自动蓝牙</string>
+    <string name="optic_set_geotag">相机定位</string>
+    <string name="optic_set_raw">RAW + JPG</string>
+    <string name="optic_set_offline_track">离线 GPS 轨迹</string>
+    <string name="optic_set_auto_switch">自动切机身</string>
+    <string name="optic_set_bg_service">后台保活</string>
+    <string name="optic_set_cache">图像缓存</string>
+    <string name="optic_set_cache_cleared">已清理缓存</string>
+    <string name="optic_set_permissions">权限管理</string>
+    <string name="optic_set_version">版本</string>
+    <string name="optic_set_track_points">%1$d 点</string>
+    <string name="optic_set_backfill_done">已补写 %1$d 张</string>
+    <string name="optic_set_gpx_empty">暂无轨迹点</string>
+
+    <!-- Viewer / Share -->
+    <string name="optic_viewer_save_jpg">保存 JPG</string>
+    <string name="optic_viewer_save_video">保存视频</string>
+    <string name="optic_viewer_saving">保存中…</string>
+    <string name="optic_viewer_busy">传输忙碌</string>
+    <string name="optic_viewer_pick">标星</string>
+    <string name="optic_viewer_reject">淘汰</string>
+    <string name="optic_viewer_share">分享</string>
+    <string name="optic_share_title">导出分享</string>
+    <string name="optic_share_frame_light">白底相框</string>
+    <string name="optic_share_frame_dark">黑曜石相框</string>
+    <string name="optic_share_hd">高清</string>
+    <string name="optic_share_original">原图</string>
+    <string name="optic_share_preparing">生成中…</string>
+    <string name="optic_share_failed">分享失败</string>
+
+    <!-- SD Reader -->
+    <string name="optic_sd_select_folder">选择 DCIM / SD 卡</string>
+    <string name="optic_sd_scanning">扫描存储卡…</string>
+    <string name="optic_sd_done">导入 %1$d · 跳过 %2$d</string>
+</resources>

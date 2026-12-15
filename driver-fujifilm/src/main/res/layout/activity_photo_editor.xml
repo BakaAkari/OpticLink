@@ -1,0 +1,207 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The picture under its frame, a bar above with what to do, the ruler, the frame's orientation or the exposure below. -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:id="@+id/root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="#FF000000">
+
+    <pl.mwgo.ffsync.CropView
+        android:id="@+id/crop"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent" />
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="64dp"
+        android:layout_gravity="top"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingHorizontal="4dp">
+
+        <ImageButton
+            android:id="@+id/cancel"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/photos_cancel"
+            android:src="@drawable/ic_close"
+            app:tint="#FFFFFFFF" />
+
+        <Space
+            android:layout_width="0dp"
+            android:layout_height="1dp"
+            android:layout_weight="1" />
+
+        <ImageButton
+            android:id="@+id/exposure"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/editor_exposure"
+            android:src="@drawable/ic_exposure"
+            app:tint="#FFFFFFFF" />
+
+        <ImageButton
+            android:id="@+id/cropMode"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/editor_crop"
+            android:src="@drawable/ic_crop_free"
+            app:tint="#FFFFFFFF" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/saveCopy"
+            android:minWidth="0dp"
+            android:paddingHorizontal="12dp"
+            android:insetLeft="0dp"
+            android:insetRight="0dp"
+            style="@style/Widget.Material3.Button.OutlinedButton"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="4dp"
+            android:text="@string/editor_save_copy"
+            android:textColor="#FFFFFFFF" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/save"
+            android:minWidth="0dp"
+            android:paddingHorizontal="12dp"
+            android:insetLeft="0dp"
+            android:insetRight="0dp"
+            style="@style/Widget.Material3.Button"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="8dp"
+            android:backgroundTint="#FFFFC107"
+            android:text="@string/editor_overwrite"
+            android:textColor="#FF202124" />
+    </LinearLayout>
+
+    <!-- The ruler, with a quarter turn either way at its ends. -->
+    <LinearLayout
+        android:id="@+id/turnBar"
+        android:layout_width="match_parent"
+        android:layout_height="84dp"
+        android:layout_gravity="bottom"
+        android:layout_marginBottom="40dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <ImageButton
+            android:id="@+id/rotateLeft"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/editor_rotate_left"
+            android:src="@drawable/ic_rotate_left"
+            app:tint="#FFFFFFFF" />
+
+        <pl.mwgo.ffsync.AngleRuler
+            android:id="@+id/ruler"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="1" />
+
+        <ImageButton
+            android:id="@+id/rotateRight"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/editor_rotate_right"
+            android:src="@drawable/ic_rotate_right"
+            app:tint="#FFFFFFFF" />
+    </LinearLayout>
+
+    <!-- In place of the ruler, while the frame's sides drag: its orientation. -->
+    <LinearLayout
+        android:id="@+id/orientBar"
+        android:layout_width="match_parent"
+        android:layout_height="84dp"
+        android:layout_gravity="bottom"
+        android:layout_marginBottom="40dp"
+        android:gravity="center"
+        android:orientation="horizontal"
+        android:visibility="gone">
+
+        <ImageButton
+            android:id="@+id/orientLandscape"
+            android:layout_width="56dp"
+            android:layout_height="56dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/editor_landscape"
+            android:src="@drawable/ic_crop_landscape"
+            app:tint="#FFFFFFFF" />
+
+        <ImageButton
+            android:id="@+id/orientPortrait"
+            android:layout_width="56dp"
+            android:layout_height="56dp"
+            android:layout_marginHorizontal="24dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/editor_portrait"
+            android:src="@drawable/ic_crop_portrait"
+            app:tint="#FFFFFFFF" />
+
+        <ImageButton
+            android:id="@+id/orientSquare"
+            android:layout_width="56dp"
+            android:layout_height="56dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/editor_square"
+            android:src="@drawable/ic_crop_square"
+            app:tint="#FFFFFFFF" />
+    </LinearLayout>
+
+    <!-- In place of the ruler: the picture's levels and its exposure, in thirds of a stop. -->
+    <LinearLayout
+        android:id="@+id/exposureBar"
+        android:layout_width="match_parent"
+        android:layout_height="84dp"
+        android:layout_gravity="bottom"
+        android:layout_marginBottom="40dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingStart="12dp"
+        android:visibility="gone">
+
+        <pl.mwgo.ffsync.HistogramView
+            android:id="@+id/histogram"
+            android:layout_width="104dp"
+            android:layout_height="64dp" />
+
+        <com.google.android.material.slider.Slider
+            android:id="@+id/exposureSlider"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:stepSize="1"
+            android:value="0"
+            android:valueFrom="-9"
+            android:valueTo="9"
+            app:labelBehavior="gone"
+            app:thumbColor="#FFFFC107"
+            app:trackColorActive="#80FFFFFF"
+            app:trackColorInactive="#80FFFFFF"
+            app:tickColor="#FFFFFFFF" />
+
+        <TextView
+            android:id="@+id/exposureValue"
+            android:layout_width="72dp"
+            android:layout_height="48dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/editor_exposure_reset"
+            android:gravity="center"
+            android:textColor="#FFFFFFFF"
+            android:textSize="14sp" />
+    </LinearLayout>
+
+    <ProgressBar
+        android:id="@+id/progress"
+        android:layout_width="48dp"
+        android:layout_height="48dp"
+        android:layout_gravity="center"
+        android:visibility="gone" />
+</FrameLayout>

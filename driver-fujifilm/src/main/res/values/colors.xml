@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Brand and studio color palette. -->
+<resources>
+    <color name="brand_primary">#1B6AC9</color>
+    <color name="brand_on_primary">#FFFFFFFF</color>
+    <color name="brand_primary_container">#D6E3FF</color>
+    <color name="brand_on_primary_container">#001B3E</color>
+    <color name="brand_secondary_container">#DCE2F9</color>
+    <color name="brand_on_secondary_container">#151B2C</color>
+    <!-- Live camera status dots: ready, busy, offline, error. -->
+    <color name="status_ready">#22C55E</color>
+    <color name="status_busy">#F59E0B</color>
+    <color name="status_offline">#94A3B8</color>
+    <color name="status_error">#EF4444</color>
+    <!-- v0.4 Obsidian Studio: the home and the empty gallery are always this dark
+         instrument look; the night values repeat these unchanged. -->
+    <color name="studio_bg">#0B0C0E</color>
+    <color name="studio_surface">#13161C</color>
+    <color name="studio_surface_hero">#0E1015</color>
+    <color name="studio_surface_dock">#101319</color>
+    <color name="studio_border">#232833</color>
+    <color name="studio_border_subtle">#1B1F29</color>
+    <color name="studio_text_primary">#F4F6FA</color>
+    <color name="studio_text_secondary">#8E98AB</color>
+    <color name="studio_text_muted">#5C6577</color>
+    <color name="studio_emerald">#00C48C</color>
+    <color name="studio_emerald_dim">#1F00C48C</color>
+    <color name="studio_crimson">#D93829</color>
+    <color name="studio_crimson_dim">#26D93829</color>
+    <color name="studio_amber">#F59E0B</color>
+</resources>

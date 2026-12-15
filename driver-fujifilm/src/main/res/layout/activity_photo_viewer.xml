@@ -1,0 +1,683 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    The photo is the screen. A tap shows or hides a bar above it, with the way
+    back to the tiles and its name, and one below it with what can be done to it.
+    Over the tiles a header holds the way back home, the gallery's name and
+    count, and the settings, and the filter pills; with none, one calm card
+    instead. Insets are applied from the code.
+-->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:id="@+id/root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="#FF000000">
+
+    <androidx.recyclerview.widget.RecyclerView
+        android:id="@+id/pager"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent" />
+
+    <!-- The pictures as tiles under their dates, reached by pinching a picture in. -->
+    <androidx.recyclerview.widget.RecyclerView
+        android:id="@+id/grid"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:clipToPadding="false"
+        android:visibility="gone" />
+
+    <!--
+        Under the header while there are no photos: one card with the camera,
+        how it is, and the single next step. The header keeps the way home and
+        the settings, so neither is repeated here.
+    -->
+    <androidx.core.widget.NestedScrollView
+        android:id="@+id/emptyScroll"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="@color/studio_bg"
+        android:clipToPadding="false"
+        android:fillViewport="true"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center"
+            android:orientation="vertical"
+            android:paddingHorizontal="20dp">
+
+            <com.google.android.material.card.MaterialCardView
+                style="@style/StudioCard"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                app:cardCornerRadius="22dp">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    android:padding="22dp">
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <ImageView
+                            android:layout_width="56dp"
+                            android:layout_height="56dp"
+                            android:importantForAccessibility="no"
+                            android:src="@drawable/art_icon_gallery" />
+
+                        <Space
+                            android:layout_width="0dp"
+                            android:layout_height="0dp"
+                            android:layout_weight="1" />
+
+                        <LinearLayout
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:background="@drawable/bg_studio_pill"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal"
+                            android:paddingHorizontal="10dp"
+                            android:paddingVertical="4dp">
+
+                            <View
+                                android:id="@+id/emptyStatusDot"
+                                android:layout_width="8dp"
+                                android:layout_height="8dp"
+                                android:background="@drawable/bg_status_dot"
+                                android:backgroundTint="@color/status_offline" />
+
+                            <TextView
+                                android:id="@+id/emptyStatusBadge"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginStart="6dp"
+                                android:maxLines="1"
+                                android:textSize="11sp" />
+                        </LinearLayout>
+                    </LinearLayout>
+
+                    <TextView
+                        android:id="@+id/emptyCameraName"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="16dp"
+                        android:ellipsize="end"
+                        android:maxLines="2"
+                        android:textColor="@color/studio_text_primary"
+                        android:textSize="20sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/emptyText"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:lineSpacingExtra="3dp"
+                        android:textColor="@color/studio_text_secondary"
+                        android:textSize="14sp" />
+
+                    <LinearLayout
+                        android:id="@+id/emptyChips"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="14dp"
+                        android:orientation="horizontal">
+
+                        <TextView
+                            android:id="@+id/emptyChipRaw"
+                            style="@style/StudioChip" />
+
+                        <TextView
+                            android:id="@+id/emptyChipProtect"
+                            style="@style/StudioChip" />
+
+                        <TextView
+                            android:id="@+id/emptyChipFast"
+                            style="@style/StudioChip"
+                            android:text="@string/chip_fast_list" />
+                    </LinearLayout>
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/emptyPrimaryAction"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="18dp"
+                        android:backgroundTint="@color/studio_emerald"
+                        android:minHeight="52dp"
+                        android:textColor="@color/studio_bg"
+                        app:cornerRadius="14dp"
+                        app:iconGravity="textStart"
+                        app:iconTint="@color/studio_bg" />
+                </LinearLayout>
+            </com.google.android.material.card.MaterialCardView>
+
+            <TextView
+                android:id="@+id/emptyFooter"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="16dp"
+                android:fontFamily="monospace"
+                android:gravity="center"
+                android:letterSpacing="0.08"
+                android:textColor="@color/studio_text_muted"
+                android:textSize="11sp" />
+        </LinearLayout>
+    </androidx.core.widget.NestedScrollView>
+
+    <!-- Over the tiles: back home, the gallery and its count beside the camera's link, SD import and settings, then the filter pills. -->
+    <LinearLayout
+        android:id="@+id/gridTopBar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top"
+        android:background="#E6000000"
+        android:orientation="vertical"
+        android:visibility="invisible">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:minHeight="56dp"
+            android:orientation="horizontal"
+            android:paddingHorizontal="12dp">
+
+            <ImageButton
+                android:id="@+id/navBack"
+                android:layout_width="44dp"
+                android:layout_height="44dp"
+                android:layout_marginEnd="10dp"
+                android:background="@drawable/bg_round_translucent"
+                android:contentDescription="@string/photos_nav_home"
+                android:padding="11dp"
+                android:scaleType="fitCenter"
+                android:src="@drawable/ic_arrow_back"
+                android:tooltipText="@string/photos_nav_home"
+                app:tint="#FFFFFFFF" />
+
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:orientation="vertical">
+
+                <TextView
+                    android:id="@+id/gridTitle"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:textColor="#F5FFFFFF"
+                    android:textSize="18sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/gridSubtitle"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:ellipsize="end"
+                    android:fontFeatureSettings="tnum"
+                    android:maxLines="1"
+                    android:textColor="#99FFFFFF"
+                    android:textSize="12sp" />
+            </LinearLayout>
+
+            <!-- In the row, never over the buttons, however narrow the screen. -->
+            <include
+                android:id="@+id/gridLink"
+                layout="@layout/include_link_pill"
+                android:layout_width="wrap_content"
+                android:layout_height="40dp"
+                android:layout_marginStart="6dp"
+                android:layout_marginEnd="6dp" />
+
+            <ImageButton
+                android:id="@+id/navSdImport"
+                android:layout_width="44dp"
+                android:layout_height="44dp"
+                android:layout_marginEnd="6dp"
+                android:background="@drawable/bg_round_translucent"
+                android:contentDescription="@string/sd_import_button"
+                android:padding="11dp"
+                android:scaleType="fitCenter"
+                android:src="@drawable/ic_sd_card"
+                android:tooltipText="@string/sd_import_button"
+                app:tint="#FFFFFFFF" />
+
+            <ImageButton
+                android:id="@+id/navSettings"
+                android:layout_width="44dp"
+                android:layout_height="44dp"
+                android:background="@drawable/bg_round_translucent"
+                android:contentDescription="@string/photos_nav_settings"
+                android:padding="11dp"
+                android:scaleType="fitCenter"
+                android:src="@drawable/ic_settings"
+                android:tooltipText="@string/photos_nav_settings"
+                app:tint="#FFFFFFFF" />
+        </LinearLayout>
+
+        <!-- When the card holds more than one kind: all of them, or only the JPEGs, raws or films. -->
+        <HorizontalScrollView
+            android:id="@+id/filterScroll"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:clipToPadding="false"
+            android:paddingHorizontal="12dp"
+            android:paddingBottom="8dp"
+            android:scrollbars="none"
+            android:visibility="gone">
+
+            <LinearLayout
+                android:id="@+id/filterBar"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal" />
+        </HorizontalScrollView>
+    </LinearLayout>
+
+    <!-- Over one picture: back to the tiles, and its name and date. -->
+    <LinearLayout
+        android:id="@+id/viewerTopBar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top"
+        android:background="@drawable/bg_scrim_top"
+        android:gravity="center_vertical"
+        android:minHeight="56dp"
+        android:orientation="horizontal"
+        android:paddingStart="4dp"
+        android:paddingEnd="4dp">
+
+        <ImageButton
+            android:id="@+id/viewerBack"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/photos_back_to_grid"
+            android:src="@drawable/ic_arrow_back"
+            app:tint="#FFFFFFFF" />
+
+        <!-- Leaves room at the end for the camera's status. -->
+        <TextView
+            android:id="@+id/caption"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginEnd="168dp"
+            android:layout_weight="1"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:paddingHorizontal="4dp"
+            android:textColor="#F2FFFFFF"
+            android:textSize="14sp" />
+    </LinearLayout>
+
+    <!-- Single-hand floating obsidian capsule for Pick / Reject photo culling. -->
+    <LinearLayout
+        android:id="@+id/cullBar"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom|center_horizontal"
+        android:layout_marginBottom="10dp"
+        android:background="@drawable/bg_cull_capsule"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingHorizontal="5dp"
+        android:paddingVertical="4dp"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:id="@+id/cullPick"
+            android:layout_width="wrap_content"
+            android:layout_height="36dp"
+            android:clickable="true"
+            android:contentDescription="@string/cull_pick"
+            android:focusable="true"
+            android:gravity="center"
+            android:orientation="horizontal"
+            android:paddingHorizontal="14dp">
+
+            <ImageView
+                android:id="@+id/cullPickIcon"
+                android:layout_width="16dp"
+                android:layout_height="16dp"
+                android:importantForAccessibility="no"
+                android:src="@drawable/ic_cull_star"
+                app:tint="#CCFFFFFF" />
+
+            <TextView
+                android:id="@+id/cullPickLabel"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="6dp"
+                android:fontFamily="sans-serif-medium"
+                android:text="@string/cull_pick"
+                android:textColor="#CCFFFFFF"
+                android:textSize="12.5sp" />
+        </LinearLayout>
+
+        <View
+            android:layout_width="1dp"
+            android:layout_height="18dp"
+            android:layout_marginHorizontal="3dp"
+            android:background="#26FFFFFF" />
+
+        <LinearLayout
+            android:id="@+id/cullReject"
+            android:layout_width="wrap_content"
+            android:layout_height="36dp"
+            android:clickable="true"
+            android:contentDescription="@string/cull_reject"
+            android:focusable="true"
+            android:gravity="center"
+            android:orientation="horizontal"
+            android:paddingHorizontal="14dp">
+
+            <ImageView
+                android:id="@+id/cullRejectIcon"
+                android:layout_width="15dp"
+                android:layout_height="15dp"
+                android:importantForAccessibility="no"
+                android:src="@drawable/ic_cull_reject"
+                app:tint="#CCFFFFFF" />
+
+            <TextView
+                android:id="@+id/cullRejectLabel"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="6dp"
+                android:fontFamily="sans-serif-medium"
+                android:text="@string/cull_reject"
+                android:textColor="#CCFFFFFF"
+                android:textSize="12.5sp" />
+        </LinearLayout>
+    </LinearLayout>
+
+    <!-- Under one picture: what can be done to it, each with its name. -->
+    <LinearLayout
+        android:id="@+id/viewerBottomBar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom"
+        android:background="@drawable/bg_scrim_bottom"
+        android:orientation="horizontal"
+        android:paddingHorizontal="4dp"
+        android:paddingTop="16dp"
+        android:paddingBottom="4dp">
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/viewerDownload"
+            style="@style/Widget.Material3.Button.TextButton"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:minHeight="56dp"
+            android:paddingHorizontal="0dp"
+            android:text="@string/photos_action_download"
+            android:textColor="#FFFFFFFF"
+            android:textSize="11sp"
+            app:icon="@drawable/ic_download"
+            app:iconGravity="top"
+            app:iconPadding="2dp"
+            app:iconTint="#FF81C995" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/viewerShare"
+            style="@style/Widget.Material3.Button.TextButton"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:minHeight="56dp"
+            android:paddingHorizontal="0dp"
+            android:text="@string/photos_action_share"
+            android:textColor="#FFFFFFFF"
+            android:textSize="11sp"
+            app:icon="@drawable/ic_share"
+            app:iconGravity="top"
+            app:iconPadding="2dp"
+            app:iconTint="#FF8AB4F8" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/viewerEdit"
+            style="@style/Widget.Material3.Button.TextButton"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:minHeight="56dp"
+            android:paddingHorizontal="0dp"
+            android:text="@string/photos_action_edit"
+            android:textColor="#FFFFFFFF"
+            android:textSize="11sp"
+            app:icon="@drawable/ic_edit"
+            app:iconGravity="top"
+            app:iconPadding="2dp"
+            app:iconTint="#FFFFFFFF" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/viewerInfo"
+            style="@style/Widget.Material3.Button.TextButton"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:minHeight="56dp"
+            android:paddingHorizontal="0dp"
+            android:text="@string/photos_action_info"
+            android:textColor="#FFFFFFFF"
+            android:textSize="11sp"
+            app:icon="@drawable/ic_info"
+            app:iconGravity="top"
+            app:iconPadding="2dp"
+            app:iconTint="#FFFFFFFF" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/viewerDelete"
+            style="@style/Widget.Material3.Button.TextButton"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:minHeight="56dp"
+            android:paddingHorizontal="0dp"
+            android:text="@string/photos_action_delete"
+            android:textColor="#FFFFFFFF"
+            android:textSize="11sp"
+            app:icon="@drawable/ic_delete"
+            app:iconGravity="top"
+            app:iconPadding="2dp"
+            app:iconTint="#FFF28B82" />
+    </LinearLayout>
+
+    <!-- Shown while tiles are being selected, with what can be done to them. -->
+    <LinearLayout
+        android:id="@+id/selectionBar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom"
+        android:background="#E6202124"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingHorizontal="8dp"
+        android:paddingVertical="6dp"
+        android:visibility="gone">
+
+        <ImageButton
+            android:id="@+id/selectionClose"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/photos_selection_close"
+            android:src="@drawable/ic_close"
+            app:tint="#FFFFFFFF" />
+
+        <TextView
+            android:id="@+id/selectionCount"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:maxLines="2"
+            android:paddingHorizontal="8dp"
+            android:textColor="#FFFFFFFF"
+            android:textSize="15sp" />
+
+        <TextView
+            android:id="@+id/selectionAll"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:background="?attr/selectableItemBackground"
+            android:gravity="center"
+            android:minHeight="40dp"
+            android:paddingHorizontal="10dp"
+            android:text="@string/photos_select_all"
+            android:textColor="#FFFFFFFF"
+            android:textSize="14sp" />
+
+        <ImageButton
+            android:id="@+id/selectionDownload"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/photos_download_selected"
+            android:src="@drawable/ic_download"
+            app:tint="#FF81C995" />
+
+        <ImageButton
+            android:id="@+id/selectionShare"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/photos_share_selected"
+            android:src="@drawable/ic_share"
+            app:tint="#FF8AB4F8" />
+
+        <ImageButton
+            android:id="@+id/selectionDelete"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/photos_delete_selected"
+            android:src="@drawable/ic_delete"
+            app:tint="#FFF28B82" />
+    </LinearLayout>
+
+    <!-- Over the tiles once they are scrolled away from the top: back to the newest. -->
+    <com.google.android.material.button.MaterialButton
+        android:id="@+id/toNewest"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|center_horizontal"
+        android:layout_marginTop="8dp"
+        android:alpha="0"
+        android:backgroundTint="#99000000"
+        android:text="@string/photos_to_newest"
+        android:textColor="#FFFFFFFF"
+        android:visibility="gone"
+        app:icon="@drawable/ic_arrow_upward"
+        app:iconTint="#FFFFFFFF" />
+
+    <!-- Where a picture dragged down goes; shows as the drag gets near. -->
+    <ImageView
+        android:id="@+id/trashTarget"
+        android:layout_width="64dp"
+        android:layout_height="64dp"
+        android:layout_gravity="bottom|center_horizontal"
+        android:layout_marginBottom="56dp"
+        android:alpha="0"
+        android:background="@drawable/bg_round_translucent"
+        android:backgroundTint="#B3000000"
+        android:contentDescription="@string/photos_drop_to_trash"
+        android:padding="16dp"
+        android:src="@drawable/ic_delete"
+        app:tint="#FFFFFFFF" />
+
+    <TextView
+        android:id="@+id/stateText"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom|center_horizontal"
+        android:layout_margin="16dp"
+        android:background="#66000000"
+        android:paddingHorizontal="8dp"
+        android:paddingVertical="3dp"
+        android:textColor="#E6FFFFFF"
+        android:textSize="12sp"
+        android:visibility="gone" />
+
+    <!-- The camera's status over one picture; over the tiles it sits in their header. -->
+    <include
+        android:id="@+id/cameraLinkBox"
+        layout="@layout/include_link_pill"
+        android:layout_width="wrap_content"
+        android:layout_height="40dp"
+        android:layout_gravity="top|end"
+        android:layout_marginTop="8dp"
+        android:layout_marginEnd="8dp" />
+
+    <!-- A thin line at the very top while a picture comes down. -->
+    <com.google.android.material.progressindicator.LinearProgressIndicator
+        android:id="@+id/transferProgressBar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top"
+        android:visibility="invisible"
+        app:indicatorColor="#FFFFC107"
+        app:trackColor="#33FFFFFF"
+        app:trackCornerRadius="0dp"
+        app:trackThickness="3dp" />
+
+    <!--
+        A picture's details, pulled up from under it while the picture shrinks
+        into the top corner. A tap above the sheet puts the picture back.
+    -->
+    <FrameLayout
+        android:id="@+id/infoLayer"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:visibility="gone">
+
+        <View
+            android:id="@+id/infoScrim"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:contentDescription="@string/info_close" />
+
+        <androidx.core.widget.NestedScrollView
+            android:id="@+id/infoPanel"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_gravity="bottom"
+            android:background="@drawable/bg_info_panel"
+            android:clickable="true"
+            android:focusable="true">
+
+            <LinearLayout
+                android:id="@+id/infoContent"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:paddingHorizontal="20dp"
+                android:paddingTop="20dp">
+
+                <!-- The levels of the picture shown, once worked out. -->
+                <pl.mwgo.ffsync.HistogramView
+                    android:id="@+id/infoHistogram"
+                    android:layout_width="match_parent"
+                    android:layout_height="76dp"
+                    android:layout_marginBottom="12dp"
+                    android:contentDescription="@string/info_histogram"
+                    android:visibility="gone" />
+
+                <LinearLayout
+                    android:id="@+id/infoRows"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    android:paddingBottom="12dp" />
+            </LinearLayout>
+        </androidx.core.widget.NestedScrollView>
+    </FrameLayout>
+</FrameLayout>

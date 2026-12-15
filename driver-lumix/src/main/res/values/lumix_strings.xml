@@ -1,0 +1,11 @@
+<resources>
+    <string name="lumix_bg_channel">Lumix background link</string>
+    <string name="lumix_bg_title">Optic Link · Lumix</string>
+    <string name="lumix_bg_starting">Waiting for Lumix…</string>
+    <string name="lumix_bg_stop">Stop</string>
+    <string name="lumix_transfer_channel">Optic Link transfer</string>
+    <string name="lumix_transfer_title">Transferring</string>
+    <string name="lumix_transfer_downloading">Downloading photos</string>
+    <string name="lumix_transfer_importing">Importing SD card</string>
+    <string name="lumix_action_cancel">Cancel</string>
+</resources>

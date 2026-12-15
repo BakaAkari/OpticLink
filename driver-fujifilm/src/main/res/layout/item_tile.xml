@@ -1,0 +1,125 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:padding="1dp">
+
+    <pl.mwgo.ffsync.SquareImageView
+        android:id="@+id/tile"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="#FF1C1C1C"
+        android:contentDescription="@string/title_photos"
+        android:scaleType="centerCrop" />
+
+    <!-- Dimming veil for photos marked Reject during culling. -->
+    <View
+        android:id="@+id/cullRejectDim"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="#80000000"
+        android:visibility="gone" />
+
+    <!-- A film, as the gallery marks one. -->
+    <ImageView
+        android:id="@+id/video"
+        android:layout_width="28dp"
+        android:layout_height="28dp"
+        android:layout_gravity="center"
+        android:background="@drawable/bg_round_translucent"
+        android:contentDescription="@string/photos_video"
+        android:padding="4dp"
+        android:src="@drawable/ic_play"
+        android:visibility="gone"
+        app:tint="#FFFFFFFF" />
+
+    <!-- A raw, told apart from the JPEG of the same shot. -->
+    <TextView
+        android:id="@+id/raw"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|end"
+        android:layout_margin="4dp"
+        android:background="@drawable/bg_badge"
+        android:paddingHorizontal="5dp"
+        android:paddingVertical="1dp"
+        android:text="@string/photos_raw_badge"
+        android:textColor="#FFFFFFFF"
+        android:textSize="11sp"
+        android:textStyle="bold"
+        android:visibility="gone" />
+
+    <!-- SD card slot badge (S1 / S2), shown only when photos span multiple slots. -->
+    <TextView
+        android:id="@+id/slotBadge"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom|start"
+        android:layout_margin="4dp"
+        android:background="@drawable/bg_badge"
+        android:fontFamily="monospace"
+        android:paddingHorizontal="5dp"
+        android:paddingVertical="1dp"
+        android:textColor="#E6FFFFFF"
+        android:textSize="10sp"
+        android:textStyle="bold"
+        android:visibility="gone" />
+
+    <!-- Pick / Reject culling badges (top-start; covered by selection check when multi-selecting). -->
+    <ImageView
+        android:id="@+id/cullPickBadge"
+        android:layout_width="22dp"
+        android:layout_height="22dp"
+        android:layout_gravity="top|start"
+        android:layout_margin="5dp"
+        android:background="@drawable/bg_badge_pick"
+        android:contentDescription="@string/cull_pick"
+        android:padding="4dp"
+        android:src="@drawable/ic_cull_star"
+        android:visibility="gone"
+        app:tint="#FF0B0D12" />
+
+    <ImageView
+        android:id="@+id/cullRejectBadge"
+        android:layout_width="22dp"
+        android:layout_height="22dp"
+        android:layout_gravity="top|start"
+        android:layout_margin="5dp"
+        android:background="@drawable/bg_badge_reject"
+        android:contentDescription="@string/cull_reject"
+        android:padding="4dp"
+        android:src="@drawable/ic_cull_reject"
+        android:visibility="gone"
+        app:tint="#FFFFFFFF" />
+
+    <View
+        android:id="@+id/dim"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="#66000000"
+        android:visibility="gone" />
+
+    <ImageView
+        android:id="@+id/check"
+        android:layout_width="24dp"
+        android:layout_height="24dp"
+        android:layout_gravity="top|start"
+        android:layout_margin="6dp"
+        android:contentDescription="@string/photos_selected_one"
+        android:src="@drawable/ic_check_circle"
+        android:visibility="gone" />
+
+    <ImageView
+        android:id="@+id/onCamera"
+        android:layout_width="22dp"
+        android:layout_height="22dp"
+        android:layout_gravity="bottom|end"
+        android:layout_margin="4dp"
+        android:background="@drawable/bg_round_translucent"
+        android:padding="3dp"
+        android:contentDescription="@string/photos_on_camera_only"
+        android:src="@drawable/ic_eye"
+        android:visibility="gone"
+        app:tint="#E6FFFFFF" />
+</FrameLayout>

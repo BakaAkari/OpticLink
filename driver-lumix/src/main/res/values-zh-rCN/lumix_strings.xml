@@ -1,0 +1,11 @@
+<resources>
+    <string name="lumix_bg_channel">Lumix 后台连接</string>
+    <string name="lumix_bg_title">Optic Link · Lumix</string>
+    <string name="lumix_bg_starting">等待 Lumix 相机…</string>
+    <string name="lumix_bg_stop">停止</string>
+    <string name="lumix_transfer_channel">Optic Link 文件传输</string>
+    <string name="lumix_transfer_title">传输中</string>
+    <string name="lumix_transfer_downloading">正在下载照片</string>
+    <string name="lumix_transfer_importing">正在导入 SD 卡</string>
+    <string name="lumix_action_cancel">取消</string>
+</resources>
