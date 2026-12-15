@@ -84,7 +84,7 @@ class CameraWifiConnector(context: Context, private val log: (String) -> Unit) {
             val callback = object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
                     if (!cont.isActive) return
-                    lock = newLock().also { it.acquire() }
+                    lock = acquireLockSafe()
                     log("Wi-Fi available: $network")
                     cont.resume(BoundCameraNetwork(network) {
                         runCatching { cm.unregisterNetworkCallback(this) }
@@ -131,9 +131,9 @@ class CameraWifiConnector(context: Context, private val log: (String) -> Unit) {
 
             val model = probeCapability(net, cleanHost, timeoutMs)
             if (model != null) {
-                val lock = newLock().also { it.acquire() }
+                val lock = acquireLockSafe()
                 val bound = BoundCameraNetwork(net) {
-                    runCatching { if (lock.isHeld) lock.release() }
+                    runCatching { lock?.let { if (it.isHeld) it.release() } }
                 }
                 return ExistingCameraWifi(
                     bound = bound,
@@ -151,9 +151,9 @@ class CameraWifiConnector(context: Context, private val log: (String) -> Unit) {
         val match = wifiNetworks().firstOrNull { net ->
             ssidOf(net)?.equals(want, ignoreCase = true) == true
         } ?: return null
-        val lock = newLock().also { it.acquire() }
+        val lock = acquireLockSafe()
         return BoundCameraNetwork(match) {
-            runCatching { if (lock.isHeld) lock.release() }
+            runCatching { lock?.let { if (it.isHeld) it.release() } }
         }
     }
 
@@ -164,8 +164,8 @@ class CameraWifiConnector(context: Context, private val log: (String) -> Unit) {
         val chosen = nets.firstOrNull { net ->
             matchesHostSubnet(runCatching { cm.getLinkProperties(net) }.getOrNull(), cleanHost)
         } ?: nets.firstOrNull() ?: return null
-        val lock = newLock().also { it.acquire() }
-        return BoundCameraNetwork(chosen) { runCatching { if (lock.isHeld) lock.release() } }
+        val lock = acquireLockSafe()
+        return BoundCameraNetwork(chosen) { runCatching { lock?.let { if (it.isHeld) it.release() } } }
     }
 
     private fun wifiNetworks(): List<Network> {
@@ -229,6 +229,12 @@ class CameraWifiConnector(context: Context, private val log: (String) -> Unit) {
             conn?.disconnect()
         }
     }
+
+    private fun acquireLockSafe(): WifiManager.WifiLock? = runCatching {
+        newLock().also { it.acquire() }
+    }.onFailure {
+        log("WifiLock skipped: ${it.message}")
+    }.getOrNull()
 
     private fun newLock(): WifiManager.WifiLock {
         val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) WifiManager.WIFI_MODE_FULL_LOW_LATENCY
