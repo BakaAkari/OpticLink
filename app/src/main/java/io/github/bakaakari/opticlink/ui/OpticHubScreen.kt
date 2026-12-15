@@ -325,17 +325,13 @@ private fun LumixHubBody(
             onClick = {
                 if (wifiConnected) {
                     onOpenLiveView()
-                } else if (activeCam != null && activeCam.serial == null && !activeCam.ssid.isNullOrBlank()) {
-                    // Wi-Fi-only / manual-Wi-Fi camera (e.g. TX3-9894E1): reconnect directly without BLE
-                    val camSsid = activeCam.ssid.orEmpty()
-                    val savedPass = LumixHub.prefs.getCameraPassword(activeCam.id)
-                        ?: LumixHub.prefs.lastPassword.orEmpty()
-                    OpticCoordinator.prepareWifiFor(CameraBrand.LUMIX)
-                    LumixHub.manualWifi(camSsid, savedPass, activeCam.host)
                 } else {
-                    onRunWithBle {
-                        OpticCoordinator.prepareWifiFor(CameraBrand.LUMIX)
-                        LumixHub.bleWakeConnect(pairing = cameras.isEmpty())
+                    OpticCoordinator.prepareWifiFor(CameraBrand.LUMIX)
+                    LumixHub.smartWifiConnect {
+                        onRunWithBle {
+                            OpticCoordinator.prepareWifiFor(CameraBrand.LUMIX)
+                            LumixHub.bleWakeConnect(pairing = cameras.isEmpty())
+                        }
                     }
                 }
             },

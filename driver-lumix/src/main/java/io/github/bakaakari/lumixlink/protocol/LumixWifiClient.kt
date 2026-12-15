@@ -69,6 +69,9 @@ class LumixWifiClient(
 ) {
     val baseUrl: String get() = if (port == 80) "http://$host" else "http://$host:$port"
 
+    /** Camera identifier returned in `req_acc` CSV (e.g. `ok,TX3-9894E1,upload,encrypted`). */
+    @Volatile var lastGrantedCameraName: String? = null; private set
+
     fun cmd(query: String, quiet: Boolean = false): CamResponse {
         val url = URL("$baseUrl/cam.cgi?$query")
         val conn = opener.open(url) as HttpURLConnection
@@ -101,7 +104,10 @@ class LumixWifiClient(
                 val res = r.result
                 when {
                     res.contains("under_research") || body.contains("under_research") -> Unit
-                    res == "ok" || body.startsWith("ok") -> return AccessResult.GRANTED
+                    res == "ok" || body.startsWith("ok") -> {
+                        lastGrantedCameraName = parseAccessCameraName(body)
+                        return AccessResult.GRANTED
+                    }
                     // Older bodies have no access control at all.
                     res == "err_non_support" -> return AccessResult.GRANTED
                     res.startsWith("err_reject") || res.startsWith("err_") -> return AccessResult.DENIED
@@ -112,7 +118,16 @@ class LumixWifiClient(
         }
     }
 
-    fun keepAlive(): CamState? = CamState.parse(cmd("mode=getstate&type=keep_alive", quiet = true).body)
+    /**
+     * Polls camera keep-alive state. Falls back to plain `mode=getstate` for `comm_proto_ver 2.0`
+     * bodies (e.g. TX3 / TZ300 / Image App era) that reject `type=keep_alive`.
+     */
+    fun keepAlive(): CamState? {
+        val primary = CamState.parse(cmd("mode=getstate&type=keep_alive", quiet = true).body)
+        if (primary != null) return primary
+        return CamState.parse(cmd("mode=getstate", quiet = true).body)
+    }
+
     fun getState(): CamState? = CamState.parse(cmd("mode=getstate").body)
 
     fun playMode() = camcmd("playmode")
@@ -149,4 +164,22 @@ class LumixWifiClient(
 
     /** Must always be sent when leaving live view, or the camera can wedge into err_busy. */
     fun stopStream() = cmd("mode=stopstream")
+
+    companion object {
+        private val MODEL_NAME = Regex("<modelname>(.*?)</modelname>", RegexOption.DOT_MATCHES_ALL)
+
+        /** Extracts `TX3-9894E1` from plain-text replies like `ok,TX3-9894E1,upload,encrypted`. */
+        fun parseAccessCameraName(body: String?): String? {
+            val line = body?.trim()?.lineSequence()?.firstOrNull()?.trim().orEmpty()
+            if (!line.startsWith("ok,", ignoreCase = true)) return null
+            val name = line.split(',').getOrNull(1)?.trim()
+            return name?.takeIf { it.isNotEmpty() && !it.equals("encrypted", true) && !it.equals("upload", true) }
+        }
+
+        /** Extracts `TZ300` from `<camrply>...<productinfo><modelname>TZ300</modelname></productinfo>...</camrply>`. */
+        fun parseCapabilityModel(xml: String?): String? {
+            if (xml.isNullOrBlank()) return null
+            return MODEL_NAME.find(xml)?.groupValues?.get(1)?.trim()?.takeIf { it.isNotEmpty() }
+        }
+    }
 }

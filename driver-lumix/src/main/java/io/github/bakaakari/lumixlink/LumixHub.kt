@@ -7,6 +7,7 @@ import io.github.bakaakari.lumixlink.protocol.CameraProfile
 import io.github.bakaakari.lumixlink.protocol.CullFlag
 import io.github.bakaakari.lumixlink.protocol.LumixBleProtocol
 import io.github.bakaakari.lumixlink.protocol.LumixUpnpBrowser
+import io.github.bakaakari.lumixlink.protocol.LumixWifiClient
 import io.github.bakaakari.lumixlink.protocol.MultiCameraPolicy
 import io.github.bakaakari.lumixlink.protocol.PhotoCulling
 import io.github.bakaakari.lumixlink.service.BatchDownloader
@@ -27,6 +28,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.io.File
 
 enum class WifiLink { OFF, JOINING, PAIRING, CONNECTED, ERROR }
@@ -259,6 +261,72 @@ object LumixHub {
         }
     }
 
+    /**
+     * Smart Wi-Fi connect for the primary "Wi-Fi Link" button:
+     * 1. If the phone is ALREADY connected to a live LUMIX camera Wi-Fi (e.g. TX3-9894E1 joined
+     *    in system Wi-Fi settings, `192.168.54.x`), bind that exact Wi-Fi `Network` and pair
+     *    directly — zero BLE scan and zero conflicting `WifiNetworkSpecifier` popup.
+     * 2. Else if the active saved profile is a Wi-Fi-only body (no BLE serial), reconnect directly
+     *    with its saved SSID & password.
+     * 3. Else fall back to BLE wake-up via [onFallbackBle] (invoked on Main thread for permissions).
+     */
+    fun smartWifiConnect(onFallbackBle: () -> Unit) = launchConnect {
+        closeSession()
+        val host = activeCamera?.host?.ifBlank { Prefs.DEFAULT_HOST } ?: prefs.lastHost.ifBlank { Prefs.DEFAULT_HOST }
+        val connector = CameraWifiConnector(appContext, log::add)
+        setWifi(WifiLink.JOINING, "Wi-Fi")
+
+        // Step 1: Already on camera Wi-Fi?
+        val existing = connector.probeExistingCameraWifi(host = host, expectedSsid = activeCamera?.ssid ?: prefs.lastSsid)
+        if (existing != null) {
+            log.add("Active camera Wi-Fi detected: ssid=${existing.ssid} model=${existing.modelName} host=$host")
+            val detectedName = openSession(
+                host = host,
+                httpPort = 80,
+                upnpPort = LumixUpnpBrowser.DEFAULT_PORT,
+                net = existing.bound,
+                ssid = existing.ssid ?: existing.modelName,
+            )
+            val savedSsid = existing.ssid
+                ?: detectedName
+                ?: activeCamera?.ssid
+                ?: prefs.lastSsid
+                ?: "LUMIX Wi-Fi"
+            val displayName = detectedName ?: existing.ssid ?: existing.modelName ?: savedSsid
+            val savedPass = activeCamera?.let { prefs.getCameraPassword(it.id) } ?: prefs.lastPassword.orEmpty()
+            prefs.lastHost = host
+            if (savedSsid != "LUMIX Wi-Fi") prefs.lastSsid = savedSsid
+            recordCameraHandshake(
+                WifiCredentials(ssid = savedSsid, password = savedPass, deviceName = displayName, serial = null),
+                host = host,
+                paired = true,
+            )
+            return@launchConnect
+        }
+
+        // Step 2: Saved Wi-Fi-only camera (e.g. TX3-9894E1)
+        val cam = activeCamera
+        if (cam != null && cam.serial == null && !cam.ssid.isNullOrBlank()) {
+            val camSsid = cam.ssid
+            val savedPass = prefs.getCameraPassword(cam.id) ?: prefs.lastPassword.orEmpty()
+            setWifi(WifiLink.JOINING, camSsid)
+            val net = connector.connect(camSsid, savedPass, cam.host)
+            val detectedName = openSession(cam.host, 80, LumixUpnpBrowser.DEFAULT_PORT, net, camSsid)
+            recordCameraHandshake(
+                WifiCredentials(camSsid, savedPass, detectedName ?: cam.name, null),
+                host = cam.host,
+                paired = true,
+            )
+            return@launchConnect
+        }
+
+        // Step 3: Fall back to BLE wake-up
+        setWifi(WifiLink.OFF, null)
+        withContext(Dispatchers.Main) {
+            onFallbackBle()
+        }
+    }
+
     /** One-tap: BLE scan + handshake → SoftAP wake → join camera Wi-Fi → req_acc. */
     fun bleWakeConnect(
         pairing: Boolean,
@@ -276,7 +344,7 @@ object LumixHub {
         setWifi(WifiLink.JOINING, creds.ssid)
         // The SoftAP needs a moment to come up after the wake command.
         delay(1500)
-        val net = CameraWifiConnector(appContext, log::add).connect(creds.ssid, creds.password)
+        val net = CameraWifiConnector(appContext, log::add).connect(creds.ssid, creds.password, host)
         openSession(host, 80, LumixUpnpBrowser.DEFAULT_PORT, net, creds.ssid)
     }
 
@@ -294,31 +362,44 @@ object LumixHub {
         setWifi(WifiLink.JOINING, cleanSsid.ifBlank { "Wi-Fi" })
         val connector = CameraWifiConnector(appContext, log::add)
         val net = if (cleanSsid.isBlank()) {
-            connector.currentWifi()
+            connector.currentWifi(cleanHost)
                 ?: throw IllegalStateException("No active Wi-Fi — enter camera SSID & password or join camera Wi-Fi in system settings first")
         } else {
             prefs.lastSsid = cleanSsid
             prefs.lastPassword = password
-            connector.connect(cleanSsid, password)
+            connector.connect(cleanSsid, password, cleanHost)
         }
-        openSession(cleanHost, 80, LumixUpnpBrowser.DEFAULT_PORT, net, cleanSsid.ifBlank { prefs.lastSsid })
-        val savedSsid = cleanSsid.ifBlank { prefs.lastSsid.orEmpty().ifBlank { "LUMIX Wi-Fi" } }
-        recordCameraHandshake(WifiCredentials(savedSsid, password, savedSsid, null), host = cleanHost, paired = true)
+        val detectedName = openSession(cleanHost, 80, LumixUpnpBrowser.DEFAULT_PORT, net, cleanSsid.ifBlank { prefs.lastSsid })
+        val savedSsid = cleanSsid.ifBlank { detectedName ?: prefs.lastSsid.orEmpty().ifBlank { "LUMIX Wi-Fi" } }
+        val displayName = detectedName ?: savedSsid
+        if (savedSsid != "LUMIX Wi-Fi") prefs.lastSsid = savedSsid
+        recordCameraHandshake(WifiCredentials(savedSsid, password, displayName, null), host = cleanHost, paired = true)
     }
 
-    private suspend fun openSession(host: String, httpPort: Int, upnpPort: Int, net: BoundCameraNetwork?, ssid: String?) {
+    /** Opens `cam.cgi` session, returns the camera-reported name/model if discovered. */
+    private suspend fun openSession(
+        host: String,
+        httpPort: Int,
+        upnpPort: Int,
+        net: BoundCameraNetwork?,
+        ssid: String?,
+    ): String? {
         bound = net
         val s = CameraSession(host, httpPort, upnpPort, net?.network, log::add)
         _wifi.update { it.copy(link = WifiLink.PAIRING, ssid = ssid, host = "$host:$httpPort", detail = null) }
         val udn = LumixBleProtocol.clientUdn(prefs.clientSeed)
         when (s.client.requestAccess(udn, prefs.deviceName, pollMs = 700)) {
-            AccessResult.GRANTED -> log.add("req_acc granted")
+            AccessResult.GRANTED -> log.add("req_acc granted (${s.client.lastGrantedCameraName ?: "ok"})")
             AccessResult.DENIED -> { net?.release(); bound = null; throw IllegalStateException("Camera rejected access") }
             AccessResult.TIMEOUT -> { net?.release(); bound = null; throw IllegalStateException("Camera did not answer req_acc (confirm on camera)") }
         }
+        val capModel = runCatching { LumixWifiClient.parseCapabilityModel(s.client.capability().body) }.getOrNull()
         runCatching { s.client.enableRawSend() }
-        runCatching { s.client.capability() }
-        s.ensureMode("play")
+        val resolvedName = s.client.lastGrantedCameraName ?: ssid ?: capModel
+        if (!resolvedName.isNullOrBlank()) {
+            _wifi.update { it.copy(ssid = resolvedName) }
+        }
+        runCatching { s.ensureMode("play") }
         s.startKeepAlive(scope, onState = { st ->
             _wifi.update {
                 it.copy(
@@ -331,6 +412,7 @@ object LumixHub {
         })
         _wifi.update { it.copy(link = WifiLink.CONNECTED) }
         _session.value = s
+        return resolvedName
     }
 
     private fun closeSession() {
