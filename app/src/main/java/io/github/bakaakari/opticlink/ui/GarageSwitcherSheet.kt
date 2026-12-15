@@ -1,5 +1,6 @@
 package io.github.bakaakari.opticlink.ui
 
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -12,7 +13,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -22,9 +22,11 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -38,7 +40,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.bakaakari.lumixlink.LumixHub
 import io.github.bakaakari.lumixlink.protocol.LumixCameraModel
-import io.github.bakaakari.opticlink.OpticCoordinator
 import io.github.bakaakari.opticlink.R
 import io.github.bakaakari.opticlink.api.CameraBrand
 import io.github.bakaakari.opticlink.design.components.ExpressiveSegmentedControl
@@ -47,15 +48,15 @@ import io.github.bakaakari.opticlink.design.components.OpticIcons
 import io.github.bakaakari.opticlink.design.components.TactileSurface
 import io.github.bakaakari.opticlink.design.components.TelemetryChip
 import io.github.bakaakari.opticlink.design.theme.OpticColors
-import pl.mwgo.ffsync.FujifilmCamera
 import pl.mwgo.ffsync.CameraModel
 import pl.mwgo.ffsync.CameraPhotos
+import pl.mwgo.ffsync.FujifilmCamera
 import pl.mwgo.ffsync.Prefs as FujiPrefs
 
 /**
  * Multi-brand Camera Garage switcher sheet.
  * Switches seamlessly between Fujifilm bodies, Panasonic Lumix bodies, and USB-C SD Card Reader,
- * delegating SoftAP arbitration to [OpticCoordinator].
+ * delegating SoftAP arbitration to [io.github.bakaakari.opticlink.OpticCoordinator].
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -65,6 +66,7 @@ fun GarageSwitcherSheet(
     onSelectBrand: (CameraBrand) -> Unit,
     onPairFujifilm: () -> Unit,
     onPairLumix: (serial: String?, name: String?) -> Unit,
+    onRunWithBle: (() -> Unit) -> Unit,
 ) {
     val context = LocalContext.current
     val fujiPrefs = remember { FujiPrefs(context) }
@@ -84,6 +86,18 @@ fun GarageSwitcherSheet(
         )
     }
     var page by remember(sectionIndex) { mutableIntStateOf(0) }
+    var wasScanningLumix by remember { mutableStateOf(false) }
+
+    LaunchedEffect(scanningLumix) {
+        if (scanningLumix) {
+            wasScanningLumix = true
+        } else if (wasScanningLumix) {
+            wasScanningLumix = false
+            if (nearbyLumix.isEmpty()) {
+                Toast.makeText(context, R.string.optic_lumix_not_found, Toast.LENGTH_LONG).show()
+            }
+        }
+    }
 
     ModalBottomSheet(
         onDismissRequest = {
@@ -259,8 +273,12 @@ fun GarageSwitcherSheet(
                     ) {
                         TactileSurface(
                             onClick = {
-                                if (scanningLumix) LumixHub.ble.stopNearbyScan()
-                                else LumixHub.ble.startNearbyScan()
+                                if (scanningLumix) {
+                                    wasScanningLumix = false
+                                    LumixHub.ble.stopNearbyScan()
+                                } else {
+                                    onRunWithBle { LumixHub.ble.startNearbyScan() }
+                                }
                             },
                             cornerRadius = 14.dp,
                             backgroundColor = OpticColors.Crimson.copy(alpha = 0.16f),

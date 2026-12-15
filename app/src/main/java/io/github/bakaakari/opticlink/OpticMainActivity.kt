@@ -1,7 +1,10 @@
 package io.github.bakaakari.opticlink
 
+import android.Manifest
+import android.bluetooth.BluetoothManager
 import android.content.Intent
 import android.graphics.Color
+import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -40,6 +43,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -85,6 +90,49 @@ class OpticMainActivity : ComponentActivity() {
     private lateinit var fujiController: SettingsController
     private val fujiTickState = mutableIntStateOf(0)
     private val pendingRouteTab = mutableStateOf<String?>(null)
+    private var pendingBleAction: (() -> Unit)? = null
+
+    private val blePermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) { results ->
+        fujiController.onResume(autoScanNearby = false)
+        fujiTickState.intValue++
+        val action = pendingBleAction
+        pendingBleAction = null
+        val granted = results.values.all { it } || LumixHub.ble.hasPermissions()
+        if (!granted) {
+            Toast.makeText(this, R.string.optic_bt_permission_required, Toast.LENGTH_SHORT).show()
+            return@registerForActivityResult
+        }
+        if (!isBluetoothEnabled()) {
+            Toast.makeText(this, R.string.optic_bt_turn_on, Toast.LENGTH_SHORT).show()
+            return@registerForActivityResult
+        }
+        action?.invoke()
+    }
+
+    private fun isBluetoothEnabled(): Boolean {
+        val adapter = getSystemService(BluetoothManager::class.java)?.adapter
+        return adapter != null && adapter.isEnabled
+    }
+
+    private fun runWithBlePermission(action: () -> Unit) {
+        if (!LumixHub.ble.hasPermissions()) {
+            pendingBleAction = action
+            val perms = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                arrayOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT)
+            } else {
+                arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
+            }
+            blePermissionLauncher.launch(perms)
+            return
+        }
+        if (!isBluetoothEnabled()) {
+            Toast.makeText(this, R.string.optic_bt_turn_on, Toast.LENGTH_SHORT).show()
+            return
+        }
+        action()
+    }
 
     private val sdTreePicker = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri == null) return@registerForActivityResult
@@ -149,6 +197,7 @@ class OpticMainActivity : ComponentActivity() {
                     onRouteConsumed = { pendingRouteTab.value = null },
                     onSelectBrand = { OpticCoordinator.selectBrand(it) },
                     onImportSdCard = { sdTreePicker.launch(null) },
+                    onRunWithBle = { action -> runWithBlePermission(action) },
                 )
             }
         }
@@ -210,15 +259,40 @@ private fun OpticStudioShell(
     onRouteConsumed: () -> Unit,
     onSelectBrand: (CameraBrand) -> Unit,
     onImportSdCard: () -> Unit,
+    onRunWithBle: (() -> Unit) -> Unit,
 ) {
+    val context = LocalContext.current
+    val resources = LocalResources.current
     val palette = LocalBrandPalette.current
     val tilt = rememberDeviceTilt()
     val time by rememberShaderTime()
 
     val lumixBle by LumixHub.ble.status.collectAsState()
     val lumixWifi by LumixHub.wifi.collectAsState()
-    val fujiPrefs = remember(fujiTick) { FujiPrefs(fujiController.let { OpticCoordinator.fujiDriver; LumixHub.appContext }) }
-    val fujiStatus = remember(fujiTick) { CameraStatus.current(LumixHub.appContext, fujiPrefs) }
+    val fujiPrefs = remember(fujiTick) { FujiPrefs(context) }
+    val fujiStatus = remember(fujiTick) { CameraStatus.current(context, fujiPrefs) }
+
+    LaunchedEffect(lumixWifi.link, lumixWifi.detail) {
+        if (lumixWifi.link == WifiLink.ERROR && !lumixWifi.detail.isNullOrBlank()) {
+            Toast.makeText(
+                context,
+                resources.getString(R.string.optic_lumix_link_failed, lumixWifi.detail),
+                Toast.LENGTH_LONG,
+            ).show()
+        }
+    }
+
+    LaunchedEffect(lumixBle.link, lumixBle.detail) {
+        if (lumixBle.link == BleLink.ERROR && !lumixBle.detail.isNullOrBlank() && lumixWifi.link != WifiLink.ERROR) {
+            val detail = lumixBle.detail
+            val msg = if (detail.equals("not found", ignoreCase = true)) {
+                resources.getString(R.string.optic_lumix_not_found)
+            } else {
+                resources.getString(R.string.optic_lumix_link_failed, detail)
+            }
+            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+        }
+    }
 
     val tabs = remember(activeBrand) {
         when (activeBrand) {
@@ -398,6 +472,7 @@ private fun OpticStudioShell(
                                 currentTab = OpticTab.SETTINGS
                                 fujiController.toggleNearbyScan()
                             },
+                            onRunWithBle = onRunWithBle,
                         )
 
                         OpticTab.GALLERY -> OpticGalleryScreen(
@@ -419,6 +494,7 @@ private fun OpticStudioShell(
                             fujiTick = fujiTick,
                             fujiController = fujiController,
                             onSelectBrand = onSelectBrand,
+                            onRunWithBle = onRunWithBle,
                         )
                     }
                 }
@@ -446,9 +522,12 @@ private fun OpticStudioShell(
                 fujiController.toggleNearbyScan()
             },
             onPairLumix = { serial, name ->
-                OpticCoordinator.prepareWifiFor(CameraBrand.LUMIX)
-                LumixHub.bleWakeConnect(pairing = true, targetSerial = serial, targetName = name)
+                onRunWithBle {
+                    OpticCoordinator.prepareWifiFor(CameraBrand.LUMIX)
+                    LumixHub.bleWakeConnect(pairing = true, targetSerial = serial, targetName = name)
+                }
             },
+            onRunWithBle = onRunWithBle,
         )
     }
 }

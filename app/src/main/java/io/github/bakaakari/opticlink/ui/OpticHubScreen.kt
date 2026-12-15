@@ -80,6 +80,7 @@ fun OpticHubScreen(
     onOpenLiveView: () -> Unit,
     onImportSdCard: () -> Unit,
     onPairFujifilm: () -> Unit,
+    onRunWithBle: (() -> Unit) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     when (activeBrand) {
@@ -101,6 +102,7 @@ fun OpticHubScreen(
             onOpenGallery = onOpenGallery,
             onOpenLiveView = onOpenLiveView,
             onImportSdCard = onImportSdCard,
+            onRunWithBle = onRunWithBle,
             modifier = modifier,
         )
 
@@ -242,6 +244,7 @@ private fun LumixHubBody(
     onOpenGallery: () -> Unit,
     onOpenLiveView: () -> Unit,
     onImportSdCard: () -> Unit,
+    onRunWithBle: (() -> Unit) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalBrandPalette.current
@@ -312,8 +315,10 @@ private fun LumixHubBody(
                 if (wifiConnected) {
                     onOpenLiveView()
                 } else {
-                    OpticCoordinator.prepareWifiFor(CameraBrand.LUMIX)
-                    LumixHub.bleWakeConnect(pairing = cameras.isEmpty())
+                    onRunWithBle {
+                        OpticCoordinator.prepareWifiFor(CameraBrand.LUMIX)
+                        LumixHub.bleWakeConnect(pairing = cameras.isEmpty())
+                    }
                 }
             },
             tilt = tilt,
@@ -332,7 +337,7 @@ private fun LumixHubBody(
                     if (wifiConnected || bleReady) {
                         LumixHub.disconnectAll()
                     } else {
-                        LumixHub.bleOnly()
+                        onRunWithBle { LumixHub.bleOnly() }
                     }
                 },
                 modifier = Modifier.weight(1f),

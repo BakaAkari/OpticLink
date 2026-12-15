@@ -78,6 +78,7 @@ fun OpticSettingsScreen(
     fujiTick: Int,
     fujiController: SettingsController,
     onSelectBrand: (CameraBrand) -> Unit,
+    onRunWithBle: (() -> Unit) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var pageIndex by remember { mutableIntStateOf(0) }
@@ -103,6 +104,7 @@ fun OpticSettingsScreen(
                 activeBrand = activeBrand,
                 fujiController = fujiController,
                 onSelectBrand = onSelectBrand,
+                onRunWithBle = onRunWithBle,
                 modifier = Modifier.weight(1f),
             )
             1 -> TransferAndGpsPage(
@@ -124,6 +126,7 @@ private fun DevicesPage(
     activeBrand: CameraBrand,
     fujiController: SettingsController,
     onSelectBrand: (CameraBrand) -> Unit,
+    onRunWithBle: (() -> Unit) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -138,6 +141,18 @@ private fun DevicesPage(
         mutableIntStateOf(if (activeBrand == CameraBrand.LUMIX) 1 else 0)
     }
     var listPage by remember(brandTab) { mutableIntStateOf(0) }
+    var wasScanningLumix by remember { mutableStateOf(false) }
+
+    LaunchedEffect(scanningLumix) {
+        if (scanningLumix) {
+            wasScanningLumix = true
+        } else if (wasScanningLumix) {
+            wasScanningLumix = false
+            if (nearbyLumix.isEmpty()) {
+                Toast.makeText(context, R.string.optic_lumix_not_found, Toast.LENGTH_LONG).show()
+            }
+        }
+    }
 
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -165,8 +180,12 @@ private fun DevicesPage(
                     if (brandTab == 0) {
                         fujiController.toggleNearbyScan()
                     } else {
-                        if (scanningLumix) LumixHub.ble.stopNearbyScan()
-                        else LumixHub.ble.startNearbyScan()
+                        if (scanningLumix) {
+                            wasScanningLumix = false
+                            LumixHub.ble.stopNearbyScan()
+                        } else {
+                            onRunWithBle { LumixHub.ble.startNearbyScan() }
+                        }
                     }
                 },
                 cornerRadius = 14.dp,
@@ -257,10 +276,13 @@ private fun DevicesPage(
                                 accent = OpticColors.Amber,
                                 active = false,
                                 onClick = {
+                                    wasScanningLumix = false
                                     LumixHub.ble.stopNearbyScan()
-                                    OpticCoordinator.prepareWifiFor(CameraBrand.LUMIX)
-                                    LumixHub.bleWakeConnect(pairing = true, targetSerial = hit.serial, targetName = hit.name)
-                                    onSelectBrand(CameraBrand.LUMIX)
+                                    onRunWithBle {
+                                        OpticCoordinator.prepareWifiFor(CameraBrand.LUMIX)
+                                        LumixHub.bleWakeConnect(pairing = true, targetSerial = hit.serial, targetName = hit.name)
+                                        onSelectBrand(CameraBrand.LUMIX)
+                                    }
                                 },
                             )
                         }
@@ -365,7 +387,7 @@ private fun TransferAndGpsPage(
                             val (tagged, _) = ExifGeoBackfill.backfillAlbum(context, LumixHub.gpsTrack)
                             withContext(Dispatchers.Main) {
                                 backfillingLumix = false
-                                                                Toast.makeText(
+                                Toast.makeText(
                                     context,
                                     resources.getString(R.string.optic_set_backfill_done, tagged),
                                     Toast.LENGTH_SHORT,

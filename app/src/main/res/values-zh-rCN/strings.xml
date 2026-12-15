@@ -125,4 +125,10 @@
     <string name="optic_sd_select_folder">选择 DCIM / SD 卡</string>
     <string name="optic_sd_scanning">扫描存储卡…</string>
     <string name="optic_sd_done">导入 %1$d · 跳过 %2$d</string>
+
+    <!-- Bluetooth & Lumix Link Feedback -->
+    <string name="optic_bt_permission_required">需要蓝牙权限才能扫描和连接相机</string>
+    <string name="optic_bt_turn_on">请先开启手机蓝牙</string>
+    <string name="optic_lumix_not_found">未发现附近 Lumix 机身，请确认相机处于配对或蓝牙广播状态</string>
+    <string name="optic_lumix_link_failed">Lumix 连接失败：%1$s</string>
 </resources>
