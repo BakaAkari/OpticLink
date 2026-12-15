@@ -48,6 +48,20 @@ class LumixBleProtocolTest {
         assertEquals("", LumixBleProtocol.decodePassword(ByteArray(3), key))
     }
 
+    @Test fun passwordDecodeStopsAtNulPaddingFromTx3Capture() {
+        // Real DC-TX3 68-byte layout: [len, ASCII..., 0x00..., 0xFF, 0xFF, 0xFF] XOR challenge key
+        val key = LumixBleProtocol.challengeKey(byteArrayOf(0x77, 0x9E.toByte(), 0x36, 0x68))
+        val plain = ByteArray(16) { 0x00 }
+        plain[0] = 5
+        "tx3pw".toByteArray(Charsets.US_ASCII).copyInto(plain, 1)
+        plain[12] = 'X'.code.toByte() // trailing junk after NUL must be ignored
+        plain[13] = 0xFF.toByte(); plain[14] = 0xFF.toByte(); plain[15] = 0xFF.toByte()
+        val le = ByteBuffer.wrap(plain).order(ByteOrder.LITTLE_ENDIAN)
+        val raw = ByteBuffer.allocate(16).order(ByteOrder.BIG_ENDIAN)
+        repeat(4) { raw.putInt(le.int xor key) }
+        assertEquals("tx3pw", LumixBleProtocol.decodePassword(raw.array(), key))
+    }
+
     @Test fun ssidTrimsNulAndWhitespace() {
         assertEquals("TX3-ABC123", LumixBleProtocol.decodeSsid("TX3-ABC123\u0000\u0000  ".toByteArray()))
     }

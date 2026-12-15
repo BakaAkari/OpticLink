@@ -130,7 +130,8 @@ object LumixBleProtocol {
 
     /**
      * Decodes the SoftAP password: each 4 B big-endian word is XOR-ed with [key] and
-     * written back little-endian; byte 0 is a header, the text ends at the first 0xFF.
+     * written back little-endian; byte 0 is the password length header, and text ends at
+     * the first 0x00 or 0xFF terminator (verified on DC-TX3 68-byte payload).
      */
     fun decodePassword(raw: ByteArray, key: Int): String {
         val words = raw.size / 4
@@ -142,7 +143,7 @@ object LumixBleProtocol {
         val sb = StringBuilder()
         for (i in 1 until bytes.size) {
             val b = bytes[i].toInt() and 0xFF
-            if (b == 0xFF) break
+            if (b == 0x00 || b == 0xFF) break
             sb.append(b.toChar())
         }
         return sb.toString().trim { it.isWhitespace() || it.code < 0x20 || it.code == 0x7F }

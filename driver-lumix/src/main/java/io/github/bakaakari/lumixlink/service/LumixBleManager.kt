@@ -95,7 +95,8 @@ sealed class WakeWifiResult {
 
 /**
  * Plain-GATT LUMIX link (no OS bonding): RPA-immune multi-camera scan, serialized operation queue,
- * MEI0 handshake, SoftAP wake + credential fetch, GPS push, clock sync and BLE shutter.
+ * MEI0 handshake, two-stage initial pairing SoftAP handoff (`0x05`), SoftAP wake (`0x03`),
+ * GPS push, clock sync and BLE shutter.
  */
 @SuppressLint("MissingPermission") // every entry point goes through hasPermissions()
 class LumixBleManager(context: Context, private val prefs: Prefs, private val log: (String) -> Unit) {
@@ -116,6 +117,7 @@ class LumixBleManager(context: Context, private val prefs: Prefs, private val lo
     private val linkLock = Mutex()
     @Volatile private var gatt: BluetoothGatt? = null
     @Volatile private var cachedCreds: WifiCredentials? = null
+    @Volatile var pairingSoftApTriggered: Boolean = false; private set
     @Volatile private var pending: CompletableDeferred<ByteArray>? = null
     @Volatile private var servicesReady: CompletableDeferred<Unit>? = null
     @Volatile private var remoteAck: CompletableDeferred<Int>? = null
@@ -129,6 +131,8 @@ class LumixBleManager(context: Context, private val prefs: Prefs, private val lo
         get() = _status.value.link in setOf(BleLink.SCANNING, BleLink.CONNECTING, BleLink.HANDSHAKE)
     val currentCredentials: WifiCredentials?
         get() = if (isReady) cachedCreds else null
+    val isInPairingMode: Boolean
+        get() = _status.value.advertState == LumixBleProtocol.AdvertState.PAIRING
 
     fun clearError() {
         if (_status.value.link == BleLink.ERROR) {
@@ -316,6 +320,7 @@ class LumixBleManager(context: Context, private val prefs: Prefs, private val lo
                 if (gatt == g) {
                     gatt = null
                     cachedCreds = null
+                    pairingSoftApTriggered = false
                 }
                 g.close()
                 stopLocation()
@@ -427,6 +432,13 @@ class LumixBleManager(context: Context, private val prefs: Prefs, private val lo
         }.onFailure { log("CCCD ${uuid.short()} failed: ${it.message}") }
     }
 
+    private fun refreshGattCache(g: BluetoothGatt) {
+        runCatching {
+            val method = g.javaClass.getMethod("refresh")
+            method.invoke(g)
+        }
+    }
+
     // ---- Connect + handshake ---------------------------------------------------------------
 
     suspend fun connect(device: BluetoothDevice) {
@@ -435,9 +447,21 @@ class LumixBleManager(context: Context, private val prefs: Prefs, private val lo
         val ready = CompletableDeferred<Unit>()
         servicesReady = ready
         log("GATT connect ${device.address}")
-        gatt = device.connectGatt(ctx, false, callback, BluetoothDevice.TRANSPORT_LE)
+        val connectedGatt = device.connectGatt(ctx, false, callback, BluetoothDevice.TRANSPORT_LE)
+        gatt = connectedGatt
         try {
             withTimeout(20_000) { ready.await() }
+            // Android occasionally serves a stale/partial GATT table right after an RPA reconnect.
+            if (char(LumixBleProtocol.CHAR_CLIENT_ID) == null && connectedGatt != null) {
+                log("GATT missing 8d08a420 after discovery; refreshing cache once")
+                refreshGattCache(connectedGatt)
+                delay(300)
+                val retryReady = CompletableDeferred<Unit>()
+                servicesReady = retryReady
+                if (connectedGatt.discoverServices()) {
+                    withTimeout(10_000) { retryReady.await() }
+                }
+            }
         } catch (e: Exception) {
             disconnect()
             setLink(BleLink.ERROR, "蓝牙连接失败：${e.message}")
@@ -456,15 +480,19 @@ class LumixBleManager(context: Context, private val prefs: Prefs, private val lo
         val key = LumixBleProtocol.challengeKey(read(LumixBleProtocol.CHAR_CHALLENGE))
         val ssid = LumixBleProtocol.decodeSsid(read(LumixBleProtocol.CHAR_AP_SSID))
         val password = LumixBleProtocol.decodePassword(read(LumixBleProtocol.CHAR_AP_PASSWORD), key)
-        log("BLE handshake ok: ssid=$ssid password=${"•".repeat(password.length)}")
+        log("BLE handshake ok: ssid=$ssid password=${"•".repeat(password.length)} state=${_status.value.advertState}")
         prefs.lastSsid = ssid
         if (password.isNotEmpty()) prefs.lastPassword = password
         _status.update { it.copy(link = BleLink.READY, detail = null, ssid = ssid) }
         val st = _status.value
         val creds = WifiCredentials(ssid, password, st.deviceName, st.serial)
         cachedCreds = creds
-        LumixHub.recordCameraHandshake(creds, host = prefs.lastHost, paired = true)
-        scope.launch { runCatching { syncClock() }; startLocation() }
+        LumixHub.recordCameraHandshake(creds, host = prefs.lastHost, paired = st.advertState != LumixBleProtocol.AdvertState.PAIRING)
+        // During initial PAIRING mode, Panasonic Image App proceeds directly to SoftAP registration
+        // (0d6f1880=0x01 → e182ec40=0x05 → Wi-Fi req_acc) without injecting background clock/GPS writes.
+        if (st.advertState != LumixBleProtocol.AdvertState.PAIRING) {
+            scope.launch { runCatching { syncClock() }; startLocation() }
+        }
         return creds
     }
 
@@ -485,21 +513,49 @@ class LumixBleManager(context: Context, private val prefs: Prefs, private val lo
     }
 
     /**
-     * Asks the camera to raise its SoftAP: mode 0x03 reconnect/remote wake, 0x05 initial pairing.
-     * Explicitly classifies `0x01` (`cannot remote wake-up`) so callers keep the live BLE session
-     * instead of failing into a 45s Wi-Fi timeout.
+     * Triggers the camera's SoftAP during initial Bluetooth registration (`state == PAIRING`):
+     * writes `0d6f1880 = 0x01` (SoftAP) then `e182ec40 = 0x05` (`CONNECT_MODE_PAIRING`), matching
+     * Panasonic Image App's registration sequence. Unlike reconnect wake (`0x03`), registration does
+     * NOT abort on `e182ec41` — the camera immediately starts its SoftAP ("正在连接到 Wi-Fi") and
+     * waits for `req_acc` with the same MEI0 UDN over Wi-Fi to display "配对完成".
+     */
+    suspend fun triggerPairingSoftAp(): String? {
+        if (!isReady) return null
+        if (!pairingSoftApTriggered) {
+            pairingSoftApTriggered = true
+            log("BLE pairing handoff: triggering SoftAP (0x01) + CONNECT_MODE_PAIRING (0x05)")
+            runCatching { write(LumixBleProtocol.CHAR_WIFI_MODE, byteArrayOf(LumixBleProtocol.WIFI_MODE_SOFTAP)) }
+            runCatching { write(LumixBleProtocol.CHAR_CONNECT_MODE, byteArrayOf(LumixBleProtocol.CONNECT_MODE_PAIRING)) }
+        } else {
+            log("BLE pairing SoftAP already triggered on this session")
+        }
+        val ip = if (has(LumixBleProtocol.CHAR_CAMERA_IP)) runCatching {
+            LumixBleProtocol.decodeIp(read(LumixBleProtocol.CHAR_CAMERA_IP))
+        }.getOrNull()?.takeIf { it.matches(Regex("\\d+\\.\\d+\\.\\d+\\.\\d+")) && it != "0.0.0.0" } else null
+        if (ip != null) _status.update { it.copy(cameraIp = ip) }
+        return ip
+    }
+
+    /**
+     * Asks the camera to raise its SoftAP:
+     * - When `pairing == true` or the camera advertised `AdvertState.PAIRING`, runs
+     *   [triggerPairingSoftAp] (`0x05`) so registration proceeds straight to joining the camera's SoftAP.
+     * - Otherwise sends reconnect wake (`0x03`) and classifies `e182ec41 == 0x01` as
+     *   [WakeWifiResult.RemoteWakeDisabled] while keeping the live BLE session intact.
      */
     suspend fun wakeWifi(pairing: Boolean): WakeWifiResult {
         if (!isReady) return WakeWifiResult.Timeout
+        if (pairing || isInPairingMode) {
+            return WakeWifiResult.Ready(triggerPairingSoftAp())
+        }
         val st = CompletableDeferred<Int>()
         connectStatus = st
         try {
             write(LumixBleProtocol.CHAR_WIFI_MODE, byteArrayOf(LumixBleProtocol.WIFI_MODE_SOFTAP))
-            // Only send CONNECT_MODE if the camera hasn't already rejected remote wake-up.
             if (!st.isCompleted) {
                 write(
                     LumixBleProtocol.CHAR_CONNECT_MODE,
-                    byteArrayOf(if (pairing) LumixBleProtocol.CONNECT_MODE_PAIRING else LumixBleProtocol.CONNECT_MODE_RECONNECT),
+                    byteArrayOf(LumixBleProtocol.CONNECT_MODE_RECONNECT),
                 )
             }
             val code = withTimeoutOrNull(6000) { st.await() }
@@ -528,6 +584,7 @@ class LumixBleManager(context: Context, private val prefs: Prefs, private val lo
         }
         gatt = null
         cachedCreds = null
+        pairingSoftApTriggered = false
         stopLocation()
         _status.update { it.copy(link = BleLink.OFF, detail = null, remoteActive = false, gpsPushing = false) }
     }

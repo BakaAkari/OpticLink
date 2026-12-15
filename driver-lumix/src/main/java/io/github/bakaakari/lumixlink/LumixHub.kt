@@ -331,12 +331,52 @@ object LumixHub {
     }
 
     /**
+     * Completes Panasonic's mandatory 2-stage initial Bluetooth registration over Wi-Fi:
+     * when the camera is in `设置 → 蓝牙 → 配对` (`AdvertState.PAIRING`), writing `0d6f1880=0x01`
+     * + `e182ec40=0x05` raises the camera SoftAP ("正在连接到 Wi-Fi"), and calling `req_acc` with
+     * the same MEI0 UDN finishes registration so the camera displays "配对完成" and unlocks
+     * Remote Wakeup & standalone BLE shutter.
+     */
+    private fun completeBlePairingOverWifi(creds: WifiCredentials) = launchConnect {
+        closeSession()
+        val defaultHost = activeCamera?.host?.ifBlank { Prefs.DEFAULT_HOST } ?: prefs.lastHost.ifBlank { Prefs.DEFAULT_HOST }
+        val connector = CameraWifiConnector(appContext, log::add)
+        setWifi(WifiLink.JOINING, creds.ssid, step = "首次蓝牙配对：正在通知相机开启配对 Wi-Fi…")
+        val ip = ble.triggerPairingSoftAp()
+        val host = ip ?: defaultHost
+        setWifi(
+            WifiLink.JOINING,
+            creds.ssid,
+            step = "相机正在启动配对热点 ${creds.ssid}，请在系统弹窗点「连接」完成配对…",
+        )
+        delay(2000)
+        val net = try {
+            connector.connect(creds.ssid, creds.password, host)
+        } catch (e: Exception) {
+            throw IllegalStateException(
+                "首次蓝牙配对需连一次相机热点「${creds.ssid}」以完成注册（密码已自动读取）。请点「Wi-Fi 联机」重试，或在系统 Wi-Fi 连上 ${creds.ssid} 后返回。",
+                e,
+            )
+        }
+        val info = openSession(host, 80, LumixUpnpBrowser.DEFAULT_PORT, net, creds.ssid)
+        prefs.paired = true
+        recordCameraHandshake(
+            creds.copy(deviceName = info.cameraName ?: creds.deviceName),
+            host = host,
+            paired = true,
+        )
+        log.add("BLE initial pairing completed via Wi-Fi req_acc (${info.cameraName ?: creds.ssid})")
+    }
+
+    /**
      * Primary Wi-Fi Track ("Wi-Fi 联机"):
      * 1. If the phone is ALREADY connected to a live LUMIX camera Wi-Fi (e.g. TX3-9894E1 joined
      *    in system settings, `192.168.54.x`), bind that exact Wi-Fi `Network` and pair directly.
-     * 2. Else if BLE is ALREADY ready, attempt remote SoftAP wake-up; if the camera reports
-     *    `0x01` (remote wake disabled / still in BLE menu), fail fast with clear Chinese guidance
-     *    while keeping the live BLE session intact.
+     * 2. Else if BLE is ALREADY ready:
+     *    - If the camera is in `PAIRING` mode, run pairing SoftAP handoff (`0x05`) and join SoftAP
+     *      directly with the decrypted password to finish initial registration.
+     *    - Otherwise attempt remote SoftAP wake-up (`0x03`); if the camera reports `0x01`, fail
+     *      fast with clear Chinese guidance while keeping the live BLE session intact.
      * 3. Else if the active saved profile has a known SSID, join that camera SoftAP directly.
      * 4. Else prompt the user to scan the camera QR code or enter manual Wi-Fi credentials.
      */
@@ -369,9 +409,26 @@ object LumixHub {
             return@launchConnect
         }
 
-        // Step 2: Live BLE session already established → try remote SoftAP wake
+        // Step 2: Live BLE session already established
         val bleCreds = ble.currentCredentials
         if (ble.isReady && bleCreds != null) {
+            if (ble.isInPairingMode) {
+                setWifi(WifiLink.JOINING, bleCreds.ssid, step = "正在完成蓝牙配对的 Wi-Fi 注册…")
+                val wakeIp = ble.triggerPairingSoftAp()
+                val wakeHost = wakeIp ?: host
+                setWifi(WifiLink.JOINING, bleCreds.ssid, step = "正在接入配对热点 ${bleCreds.ssid}，请在系统弹窗点「连接」…")
+                delay(1800)
+                val net = connector.connect(bleCreds.ssid, bleCreds.password, wakeHost)
+                val info = openSession(wakeHost, 80, LumixUpnpBrowser.DEFAULT_PORT, net, bleCreds.ssid)
+                prefs.paired = true
+                recordCameraHandshake(
+                    bleCreds.copy(deviceName = info.cameraName ?: bleCreds.deviceName),
+                    host = wakeHost,
+                    paired = true,
+                )
+                return@launchConnect
+            }
+
             setWifi(WifiLink.JOINING, bleCreds.ssid, step = "正在通过蓝牙唤醒相机 Wi-Fi…")
             when (val wake = ble.wakeWifi(pairing = false)) {
                 is WakeWifiResult.Ready -> {
@@ -431,15 +488,14 @@ object LumixHub {
         closeSession()
         setWifi(WifiLink.JOINING, null, step = "正在通过蓝牙连接相机…")
         val creds = ble.link(targetSerial = targetSerial, targetName = targetName)
-        val existingPaired = activeCamera?.paired == true || prefs.paired
-        setWifi(WifiLink.JOINING, creds.ssid, step = "正在唤醒相机 Wi-Fi…")
-        val wake = ble.wakeWifi(pairing || !existingPaired)
-        prefs.paired = true
+        val isPairing = pairing || ble.isInPairingMode || (activeCamera?.paired != true && !prefs.paired)
+        setWifi(WifiLink.JOINING, creds.ssid, step = if (isPairing) "正在通知相机启动配对 Wi-Fi…" else "正在唤醒相机 Wi-Fi…")
+        val wake = ble.wakeWifi(isPairing)
         when (wake) {
             is WakeWifiResult.RemoteWakeDisabled -> {
                 recordCameraHandshake(creds, host = prefs.lastHost, paired = true)
                 throw IllegalStateException(
-                    "蓝牙已配对成功并保存 Wi-Fi 密码（快门/时钟已就绪），但相机在当前界面拒绝远程唤醒。请打开相机「Fn4 → 遥控拍摄与查看」后点「Wi-Fi 联机」。",
+                    "蓝牙已连接（快门/时钟已就绪），但相机未开启「远程唤醒」。请在相机开启「设置 → 蓝牙 → 远程唤醒」，或按 Fn4 后点「Wi-Fi 联机」。",
                 )
             }
             is WakeWifiResult.Timeout -> {
@@ -448,18 +504,26 @@ object LumixHub {
             }
             is WakeWifiResult.Ready -> {
                 val host = wake.ip ?: Prefs.DEFAULT_HOST
-                recordCameraHandshake(creds, host = host, paired = true)
-                setWifi(WifiLink.JOINING, creds.ssid, step = "正在加入相机热点 ${creds.ssid}…")
-                delay(1500)
+                setWifi(WifiLink.JOINING, creds.ssid, step = "正在加入相机热点 ${creds.ssid}，请在系统弹窗点「连接」…")
+                delay(1800)
                 val net = CameraWifiConnector(appContext, log::add).connect(creds.ssid, creds.password, host)
-                openSession(host, 80, LumixUpnpBrowser.DEFAULT_PORT, net, creds.ssid)
+                val info = openSession(host, 80, LumixUpnpBrowser.DEFAULT_PORT, net, creds.ssid)
+                prefs.paired = true
+                recordCameraHandshake(
+                    creds.copy(deviceName = info.cameraName ?: creds.deviceName),
+                    host = host,
+                    paired = true,
+                )
             }
         }
     }
 
     /**
-     * Dedicated BLE Track (remote shutter / clock sync / GPS / credential fetch) without touching Wi-Fi.
-     * Deduplicates concurrent taps so a second tap never triggers a redundant scan that overwrites READY.
+     * Dedicated BLE Track (remote shutter / clock sync / GPS / initial pairing):
+     * - When the camera is ALREADY paired (`NORMAL`/`SLEEP`), stays purely on BLE without touching Wi-Fi.
+     * - When the camera is in `设置 → 蓝牙 → 配对` (`AdvertState.PAIRING`), automatically completes
+     *   Panasonic's mandatory 2-stage SoftAP + `req_acc` registration so the camera shows "配对完成"
+     *   and permanently registers the phone (breaking the Remote Wakeup deadlock).
      */
     fun bleOnly(
         targetSerial: String? = activeCamera?.serial,
@@ -471,12 +535,24 @@ object LumixHub {
         }
         val st = ble.status.value
         if (LumixBleManager.shouldReuseActiveLink(ble.isReady, st.serial, st.deviceName, targetSerial, targetName)) {
+            val creds = ble.currentCredentials
+            if (ble.isInPairingMode && creds != null && _wifi.value.link !in setOf(WifiLink.JOINING, WifiLink.PAIRING, WifiLink.CONNECTED)) {
+                log.add("BLE ready in PAIRING mode; completing Wi-Fi registration leg")
+                completeBlePairingOverWifi(creds)
+                return
+            }
             log.add("BLE already connected (${st.deviceName ?: st.serial}), keeping active link")
             return
         }
         bleJob?.cancel()
         bleJob = scope.launch {
             runCatching { ble.link(targetSerial = targetSerial, targetName = targetName) }
+                .onSuccess { creds ->
+                    if (ble.isInPairingMode) {
+                        log.add("Camera advertised PAIRING (0x03); auto-completing Wi-Fi registration leg")
+                        completeBlePairingOverWifi(creds)
+                    }
+                }
                 .onFailure { if (it !is CancellationException) log.add("BLE link failed: ${it.message}") }
         }
     }
@@ -577,7 +653,7 @@ object LumixHub {
             }
             AccessResult.TIMEOUT -> {
                 net?.release(); bound = null
-                throw IllegalStateException("相机未响应授权，请确认相机停留在「遥控拍摄与查看」界面")
+                throw IllegalStateException("相机未响应授权，请确认相机停留在「遥控拍摄与查看」或蓝牙配对界面")
             }
         }
 
