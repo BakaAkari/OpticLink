@@ -10,7 +10,7 @@ import androidx.compose.ui.unit.dp
 
 /**
  * Unified zero-bloat optical vector iconography for Optic Link (24dp viewport, 1.85dp stroke).
- * Covers Fujifilm, Panasonic Lumix, USB-C SD Card, GPS, Culling, and Studio controls.
+ * Covers Fujifilm, Panasonic Lumix, USB-C SD Card, GPS, Culling, QR, and Studio controls.
  */
 object OpticIcons {
     private val stroke = SolidColor(Color.White)
@@ -80,6 +80,38 @@ object OpticIcons {
             }
             path(stroke = stroke, strokeLineWidth = 1.9f, strokeLineCap = StrokeCap.Round) {
                 moveTo(12f, 9f); arcToRelative(3f, 3f, 0f, true, false, 0.01f, 0f); close()
+            }
+        }
+    }
+
+    val QrCode: ImageVector by lazy {
+        icon("QrCode") {
+            path(stroke = stroke, strokeLineWidth = 1.85f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round) {
+                // Top-left finder
+                moveTo(4f, 4f); horizontalLineTo(10f); verticalLineTo(10f); horizontalLineTo(4f); close()
+                // Top-right finder
+                moveTo(14f, 4f); horizontalLineTo(20f); verticalLineTo(10f); horizontalLineTo(14f); close()
+                // Bottom-left finder
+                moveTo(4f, 14f); horizontalLineTo(10f); verticalLineTo(20f); horizontalLineTo(4f); close()
+                // Bottom-right data modules
+                moveTo(14f, 14f); horizontalLineTo(16.5f)
+                moveTo(14f, 17.5f); verticalLineTo(20f)
+                moveTo(17.5f, 17f); horizontalLineTo(20f); verticalLineTo(20f)
+                moveTo(20f, 14f); verticalLineTo(14.5f)
+            }
+            path(fill = stroke) {
+                moveTo(6.2f, 6.2f); horizontalLineTo(7.8f); verticalLineTo(7.8f); horizontalLineTo(6.2f); close()
+                moveTo(16.2f, 6.2f); horizontalLineTo(17.8f); verticalLineTo(7.8f); horizontalLineTo(16.2f); close()
+                moveTo(6.2f, 16.2f); horizontalLineTo(7.8f); verticalLineTo(17.8f); horizontalLineTo(6.2f); close()
+            }
+        }
+    }
+
+    val Flash: ImageVector by lazy {
+        icon("Flash") {
+            path(stroke = stroke, strokeLineWidth = 1.9f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round) {
+                moveTo(13f, 2.5f); lineTo(5.5f, 13f); horizontalLineTo(12f); lineTo(11f, 21.5f)
+                lineTo(18.5f, 11f); horizontalLineTo(12f); close()
             }
         }
     }

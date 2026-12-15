@@ -34,6 +34,7 @@
     <string name="optic_action_open_gallery">Gallery</string>
     <string name="optic_action_live_view">Live View</string>
     <string name="optic_action_manual_wifi">Manual Wi-Fi</string>
+    <string name="optic_action_scan_qr">Scan QR</string>
     <string name="optic_action_power_off">Power Off</string>
     <string name="optic_action_cancel">Cancel</string>
     <string name="optic_action_confirm">Confirm</string>
@@ -137,4 +138,12 @@
     <string name="optic_bt_turn_on">Turn on Bluetooth first</string>
     <string name="optic_lumix_not_found">No Lumix camera found nearby</string>
     <string name="optic_lumix_link_failed">Lumix link failed: %1$s</string>
+
+    <!-- QR Scanner -->
+    <string name="optic_qr_scan_camera">Scan Camera QR</string>
+    <string name="optic_qr_badge">QR · LUMIX</string>
+    <string name="optic_qr_hint_short">ALIGN CAMERA QR</string>
+    <string name="optic_qr_camera_permission">Camera permission required to scan QR</string>
+    <string name="optic_qr_connecting">Scanned %1$s · Linking…</string>
+    <string name="optic_qr_unrecognized">Unrecognized camera QR: %1$s</string>
 </resources>

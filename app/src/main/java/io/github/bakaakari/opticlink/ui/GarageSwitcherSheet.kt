@@ -67,6 +67,7 @@ fun GarageSwitcherSheet(
     onPairFujifilm: () -> Unit,
     onPairLumix: (serial: String?, name: String?) -> Unit,
     onOpenLumixManualWifi: () -> Unit,
+    onScanLumixQr: () -> Unit,
     onRunWithBle: (() -> Unit) -> Unit,
 ) {
     val context = LocalContext.current
@@ -267,78 +268,116 @@ fun GarageSwitcherSheet(
                             }
                         }
                     }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        TactileSurface(
-                            onClick = {
-                                LumixHub.ble.stopNearbyScan()
-                                onSelectBrand(CameraBrand.LUMIX)
-                                onDismiss()
-                                onOpenLumixManualWifi()
-                            },
-                            cornerRadius = 14.dp,
-                            backgroundColor = OpticColors.Crimson.copy(alpha = 0.22f),
-                            borderColor = OpticColors.CrimsonBright.copy(alpha = 0.6f),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(42.dp),
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Icon(OpticIcons.Wifi, null, tint = OpticColors.CrimsonBright, modifier = Modifier.size(16.dp))
-                                Text(
-                                    text = stringResource(R.string.optic_action_manual_wifi),
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = OpticColors.CrimsonBright,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
-                        TactileSurface(
-                            onClick = {
-                                if (scanningLumix) {
-                                    wasScanningLumix = false
+                            TactileSurface(
+                                onClick = {
                                     LumixHub.ble.stopNearbyScan()
-                                } else {
-                                    onRunWithBle { LumixHub.ble.startNearbyScan() }
-                                }
-                            },
-                            cornerRadius = 14.dp,
-                            backgroundColor = OpticColors.Surface,
-                            borderColor = OpticColors.BorderBright,
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(42.dp),
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    onSelectBrand(CameraBrand.LUMIX)
+                                    onDismiss()
+                                    onScanLumixQr()
+                                },
+                                cornerRadius = 14.dp,
+                                backgroundColor = OpticColors.Crimson.copy(alpha = 0.24f),
+                                borderColor = OpticColors.CrimsonBright.copy(alpha = 0.65f),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(42.dp),
                             ) {
-                                Icon(OpticIcons.Bluetooth, null, tint = OpticColors.TextSecondary, modifier = Modifier.size(16.dp))
-                                Text(
-                                    text = if (scanningLumix) stringResource(R.string.optic_state_connecting) else stringResource(R.string.optic_garage_scan_lumix),
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = OpticColors.TextPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(OpticIcons.QrCode, null, tint = OpticColors.CrimsonBright, modifier = Modifier.size(16.dp))
+                                    Text(
+                                        text = stringResource(R.string.optic_action_scan_qr),
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                        color = OpticColors.CrimsonBright,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            TactileSurface(
+                                onClick = {
+                                    LumixHub.ble.stopNearbyScan()
+                                    onSelectBrand(CameraBrand.LUMIX)
+                                    onDismiss()
+                                    onOpenLumixManualWifi()
+                                },
+                                cornerRadius = 14.dp,
+                                backgroundColor = OpticColors.Surface,
+                                borderColor = OpticColors.BorderBright,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(42.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(OpticIcons.Wifi, null, tint = OpticColors.TextPrimary, modifier = Modifier.size(16.dp))
+                                    Text(
+                                        text = stringResource(R.string.optic_action_manual_wifi),
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = OpticColors.TextPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
                             }
                         }
-                        if (totalPages > 1) {
-                            InlinePagerControl(
-                                page = page,
-                                totalPages = totalPages,
-                                onPrev = { if (page > 0) page-- },
-                                onNext = { if (page < totalPages - 1) page++ },
-                            )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            TactileSurface(
+                                onClick = {
+                                    if (scanningLumix) {
+                                        wasScanningLumix = false
+                                        LumixHub.ble.stopNearbyScan()
+                                    } else {
+                                        onRunWithBle { LumixHub.ble.startNearbyScan() }
+                                    }
+                                },
+                                cornerRadius = 14.dp,
+                                backgroundColor = OpticColors.Surface,
+                                borderColor = OpticColors.Border,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(40.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(OpticIcons.Bluetooth, null, tint = OpticColors.TextSecondary, modifier = Modifier.size(16.dp))
+                                    Text(
+                                        text = if (scanningLumix) stringResource(R.string.optic_state_connecting) else stringResource(R.string.optic_garage_scan_lumix),
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = OpticColors.TextSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            if (totalPages > 1) {
+                                Spacer(Modifier.size(8.dp))
+                                InlinePagerControl(
+                                    page = page,
+                                    totalPages = totalPages,
+                                    onPrev = { if (page > 0) page-- },
+                                    onNext = { if (page < totalPages - 1) page++ },
+                                )
+                            }
                         }
                     }
                 }

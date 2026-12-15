@@ -83,6 +83,7 @@ fun OpticHubScreen(
     onImportSdCard: () -> Unit,
     onPairFujifilm: () -> Unit,
     onRunWithBle: (() -> Unit) -> Unit,
+    onScanLumixQr: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     when (activeBrand) {
@@ -106,6 +107,7 @@ fun OpticHubScreen(
             onOpenLiveView = onOpenLiveView,
             onImportSdCard = onImportSdCard,
             onRunWithBle = onRunWithBle,
+            onScanQr = onScanLumixQr,
             modifier = modifier,
         )
 
@@ -249,6 +251,7 @@ private fun LumixHubBody(
     onOpenLiveView: () -> Unit,
     onImportSdCard: () -> Unit,
     onRunWithBle: (() -> Unit) -> Unit,
+    onScanQr: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalBrandPalette.current
@@ -379,6 +382,10 @@ private fun LumixHubBody(
     if (showManualWifi) {
         ManualLumixWifiDialog(
             onDismiss = { showManualWifi = false },
+            onScanQr = {
+                showManualWifi = false
+                onScanQr()
+            },
             onConnect = { ssid, pass, host ->
                 showManualWifi = false
                 OpticCoordinator.prepareWifiFor(CameraBrand.LUMIX)
@@ -681,6 +688,7 @@ private fun SdImportInlineBar(
 @Composable
 private fun ManualLumixWifiDialog(
     onDismiss: () -> Unit,
+    onScanQr: () -> Unit,
     onConnect: (ssid: String, password: String, host: String) -> Unit,
 ) {
     var ssid by remember { mutableStateOf(LumixHub.prefs.lastSsid.orEmpty()) }
@@ -695,6 +703,35 @@ private fun ManualLumixWifiDialog(
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                TactileSurface(
+                    onClick = onScanQr,
+                    cornerRadius = 14.dp,
+                    backgroundColor = OpticColors.Crimson.copy(alpha = 0.22f),
+                    borderColor = OpticColors.CrimsonBright.copy(alpha = 0.65f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(46.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = OpticIcons.QrCode,
+                            contentDescription = null,
+                            tint = OpticColors.CrimsonBright,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            text = stringResource(R.string.optic_qr_scan_camera),
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                            color = OpticColors.CrimsonBright,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
                 OutlinedTextField(
                     value = ssid,
                     onValueChange = { ssid = it },

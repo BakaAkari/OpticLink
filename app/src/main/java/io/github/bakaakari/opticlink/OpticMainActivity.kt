@@ -52,6 +52,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.lifecycleScope
 import io.github.bakaakari.lumixlink.LumixHub
 import io.github.bakaakari.lumixlink.WifiLink
+import io.github.bakaakari.lumixlink.protocol.LumixQrParser
 import io.github.bakaakari.lumixlink.service.BleLink
 import io.github.bakaakari.lumixlink.service.SdCardImporter as LumixSdImporter
 import io.github.bakaakari.opticlink.api.CameraBrand
@@ -74,6 +75,7 @@ import io.github.bakaakari.opticlink.ui.OpticHubScreen
 import io.github.bakaakari.opticlink.ui.OpticLiveViewScreen
 import io.github.bakaakari.opticlink.ui.OpticSettingsScreen
 import io.github.bakaakari.opticlink.ui.OpticShutterScreen
+import io.github.bakaakari.opticlink.ui.QrScannerActivity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -111,6 +113,36 @@ class OpticMainActivity : ComponentActivity() {
         action?.invoke()
     }
 
+    private val qrScannerLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) { res ->
+        if (res.resultCode != RESULT_OK) return@registerForActivityResult
+        val raw = res.data?.getStringExtra(QrScannerActivity.EXTRA_QR_RAW)?.trim().orEmpty()
+        if (raw.isEmpty()) return@registerForActivityResult
+        LumixHub.log.add("QR scanned: ${raw.take(80)}")
+
+        val creds = LumixQrParser.parse(raw)
+        if (creds == null) {
+            Toast.makeText(
+                this,
+                getString(R.string.optic_qr_unrecognized, raw.take(40)),
+                Toast.LENGTH_LONG,
+            ).show()
+            return@registerForActivityResult
+        }
+
+        OpticCoordinator.selectBrand(CameraBrand.LUMIX)
+        OpticCoordinator.prepareWifiFor(CameraBrand.LUMIX)
+        val host = creds.host ?: LumixHub.prefs.lastHost
+        LumixHub.manualWifi(creds.ssid, creds.password, host)
+        pendingRouteTab.value = "hub"
+        Toast.makeText(
+            this,
+            getString(R.string.optic_qr_connecting, creds.ssid),
+            Toast.LENGTH_SHORT,
+        ).show()
+    }
+
     private fun isBluetoothEnabled(): Boolean {
         val adapter = getSystemService(BluetoothManager::class.java)?.adapter
         return adapter != null && adapter.isEnabled
@@ -132,6 +164,10 @@ class OpticMainActivity : ComponentActivity() {
             return
         }
         action()
+    }
+
+    private fun launchLumixQrScanner() {
+        qrScannerLauncher.launch(Intent(this, QrScannerActivity::class.java))
     }
 
     private val sdTreePicker = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
@@ -198,6 +234,7 @@ class OpticMainActivity : ComponentActivity() {
                     onSelectBrand = { OpticCoordinator.selectBrand(it) },
                     onImportSdCard = { sdTreePicker.launch(null) },
                     onRunWithBle = { action -> runWithBlePermission(action) },
+                    onScanLumixQr = { launchLumixQrScanner() },
                 )
             }
         }
@@ -260,6 +297,7 @@ private fun OpticStudioShell(
     onSelectBrand: (CameraBrand) -> Unit,
     onImportSdCard: () -> Unit,
     onRunWithBle: (() -> Unit) -> Unit,
+    onScanLumixQr: () -> Unit,
 ) {
     val context = LocalContext.current
     val resources = LocalResources.current
@@ -475,6 +513,7 @@ private fun OpticStudioShell(
                                 fujiController.toggleNearbyScan()
                             },
                             onRunWithBle = onRunWithBle,
+                            onScanLumixQr = onScanLumixQr,
                         )
 
                         OpticTab.GALLERY -> OpticGalleryScreen(
@@ -533,6 +572,7 @@ private fun OpticStudioShell(
                 currentTab = OpticTab.HUB
                 manualLumixWifiSignal++
             },
+            onScanLumixQr = onScanLumixQr,
             onRunWithBle = onRunWithBle,
         )
     }
