@@ -27,7 +27,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
-import pl.mwgo.ffsync.CameraAutoConnect
 import pl.mwgo.ffsync.CameraLinkService
 import pl.mwgo.ffsync.CameraPhotos
 import pl.mwgo.ffsync.CameraTransfer
@@ -179,12 +178,8 @@ class SettingsController(
     }
 
     fun refresh() {
-        if (FujifilmCamera.autoSelectSinglePaired(activity)) {
-            if (FujifilmCamera.isWatched(activity)) {
-                CameraLinkService.start(activity)
-                CameraAutoConnect.startIfNeeded(activity)
-            }
-        }
+        // Choosing the only paired body is not a request to connect to it.
+        FujifilmCamera.autoSelectSinglePaired(activity)
         val devices = FujifilmCamera.pairedDevices(activity)
         bondedAddresses = devices.map { it.address }.toSet()
         publishState(pairedDevices = devices)
@@ -212,7 +207,6 @@ class SettingsController(
     fun setGeoEnabled(enabled: Boolean) {
         prefs.cameraGeoEnabled = enabled
         if (enabled && !Permissions.hasCameraLocation(activity)) requestLocation()
-        restartLinkIfRunning()
         onStateChanged()
     }
 
@@ -222,7 +216,6 @@ class SettingsController(
             requestLocation()
         }
         OfflineTrackRecorder.sync(activity)
-        restartLinkIfRunning()
         refreshCacheStats()
         onStateChanged()
     }
@@ -271,7 +264,6 @@ class SettingsController(
 
     fun setGeoInterval(seconds: Int) {
         prefs.cameraGeoInterval = seconds
-        restartLinkIfRunning()
         onStateChanged()
     }
 
@@ -432,13 +424,6 @@ class SettingsController(
         activity.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:${activity.packageName}".toUri()))
     }
 
-    private fun restartLinkIfRunning() {
-        if (CameraLinkService.running) {
-            CameraLinkService.stop(activity)
-            main.postDelayed({ FujifilmCamera.refresh(activity) }, 500)
-        }
-    }
-
     private fun refreshCacheStats() {
         if (clearingCache) return
         val app = activity.applicationContext
@@ -533,6 +518,8 @@ class SettingsController(
         bondingName = null
         nearby = nearby.filterNot { it.address.equals(device.address, ignoreCase = true) }
         FujifilmCamera.switchCamera(activity, device.address, name, enable = true, auto = false)
+        // Pairing just now is the user asking for this camera: its link is started.
+        if (FujifilmCamera.isWatched(activity)) CameraLinkService.start(activity)
         Toast.makeText(activity, activity.getString(R.string.nearby_paired, name), Toast.LENGTH_LONG).show()
         refresh()
     }

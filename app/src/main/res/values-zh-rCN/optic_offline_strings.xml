@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="optic_offline_snapshot">离线 · 卡内 %1$d 张 · 待导入 %2$d</string>
+    <string name="optic_offline_listing">正在读取卡内目录…</string>
+    <string name="optic_offline_importing">正在导入 %1$d/%2$d</string>
+    <string name="optic_offline_idle">已连接 · 待导入 %1$d</string>
+    <string name="optic_offline_unsafe">无法确认是哪台机身，已停止自动导入</string>
+    <string name="optic_offline_paused">导入已暂停 · 待导入 %1$d</string>
+    <string name="optic_offline_baseline_pending">首次完整读取卡内目录后建立基线，在此之前不会自动导入</string>
+    <string name="optic_offline_parked">%1$d 张多次失败</string>
+    <string name="optic_offline_auto">自动导入新照片</string>
+    <string name="optic_offline_import_now">立即导入</string>
+    <string name="optic_offline_queue_n">加入待导入 %1$d</string>
+    <string name="optic_offline_unqueue">移出待导入</string>
+    <string name="optic_offline_clear_queue">清空待导入</string>
+    <string name="optic_offline_queued_badge">待导入</string>
+    <string name="optic_offline_hint">离线时长按照片即可勾选待导入</string>
+    <string name="optic_queue_save_error">清单保存失败，请检查手机存储后重试</string>
+    <string name="optic_queue_waiting">本次未确认 %1$d 项，已保留选择。请检查存储卡</string>
+    <string name="optic_queue_restored">已恢复上次备份，请核对最近选择</string>
+</resources>

@@ -26,6 +26,28 @@ class LumixUpnpBrowserTest {
 
     private fun esc(s: String) = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
 
+    @Test fun tx3VendorProfilesOverrideGenericDlnaAndKeepJpegSeparateFromRaw() {
+        val xml = """<DIDL-Lite><item id="1">
+            <res protocolInfo="http-get:*:application/octet-stream;PANASONIC.COM_PN=CAM_RAW_JPG" size="1234">http://camera/DO1.JPG</res>
+            <res protocolInfo="http-get:*:application/octet-stream;PANASONIC.COM_PN=CAM_RAW" size="5678">http://camera/DO1.RW2</res>
+            <res protocolInfo="http-get:*:image/jpeg:DLNA.ORG_PN=JPEG_TN;DLNA.ORG_OP=01;PANASONIC.COM_PN=CAM_TN">http://camera/DT1.JPG</res>
+            <res protocolInfo="http-get:*:image/jpeg:DLNA.ORG_PN=JPEG_MED;DLNA.ORG_CI=1;PANASONIC.COM_PN=CAM_LRGTN">http://camera/DL1.JPG</res>
+            </item><item id="2">
+            <res protocolInfo="http-get:*:application/octet-stream:DLNA.ORG_OP=01;PANASONIC.COM_PN=CAM_AVC_MP4_ORG">http://camera/DO2.MP4</res>
+            <res protocolInfo="http-get:*:image/jpeg:DLNA.ORG_PN=JPEG_SM;PANASONIC.COM_PN=CAM_LRGTN">http://camera/DL2.JPG</res>
+            </item></DIDL-Lite>"""
+        val (photo, video) = LumixUpnpBrowser.parseDidl(xml)
+        assertEquals("http://camera/DT1.JPG", photo.thumbUrl)
+        assertEquals("http://camera/DL1.JPG", photo.largeUrl)
+        assertEquals("http://camera/DO1.JPG", photo.originalUrl)
+        assertEquals("http://camera/DO1.RW2", photo.rawUrl)
+        assertEquals(1234L, photo.originalSize)
+        assertEquals(5678L, photo.rawSize)
+        assertEquals(MediaKind.RAW_JPG, photo.kind)
+        assertEquals(MediaKind.VIDEO, video.kind)
+        assertEquals("http://camera/DL2.JPG", video.largeUrl)
+    }
+
     @Test fun parsesDidlResources() {
         val items = LumixUpnpBrowser.parseDidl(didl)
         assertEquals(4, items.size)

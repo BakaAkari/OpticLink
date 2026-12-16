@@ -1,0 +1,3 @@
+<resources>
+    <string name="only_sync_pending">仅同步待导入的 %1$d 项，完成后断开</string>
+</resources>

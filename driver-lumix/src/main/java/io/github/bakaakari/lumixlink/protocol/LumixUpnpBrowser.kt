@@ -40,6 +40,8 @@ data class UpnpDeviceDescription(
     val firmVersion: String?,
 )
 
+class DirectoryUnavailable : IOException("CDS Browse 701: no such object")
+
 /** UPnP ContentDirectory browser & device descriptor for the camera's port 60606. */
 class LumixUpnpBrowser(
     val host: String,
@@ -124,14 +126,15 @@ class LumixUpnpBrowser(
             val code = conn.responseCode
             val text = (if (code >= 400) conn.errorStream else conn.inputStream)?.use { String(it.readBytes(), Charsets.UTF_8) } ?: ""
             if (code == 500 && parseUpnpErrorCode(text) == UPNP_ERR_NO_SUCH_OBJECT) {
-                log("UPnP Browse start=$start count=$count ← 500/701 (empty card)")
-                return BrowseResult(emptyList(), 0, 0)
+                log("UPnP Browse start=$start count=$count ← 500/701 (directory unavailable)")
+                throw DirectoryUnavailable()
             }
             if (code == 403) {
                 throw IOException("CDS Browse HTTP 403 (camera session expired)")
             }
             if (code !in 200..299) throw IOException("CDS Browse HTTP $code")
             val result = parseSoapResponse(text)
+            if (result.numberReturned > 0 && result.items.isEmpty()) throw IOException("No readable media entries")
             log("UPnP Browse start=$start count=$count ← ${result.numberReturned}/${result.totalMatches}")
             return result
         } finally {
@@ -206,7 +209,8 @@ class LumixUpnpBrowser(
             val didl = if (resultRaw.trimStart().startsWith("<")) resultRaw else unescapeXml(resultRaw)
             val items = if (didl.isBlank()) emptyList() else parseDidl(didl)
             val returned = tagText(xml, "NumberReturned")?.trim()?.toIntOrNull() ?: items.size
-            val total = tagText(xml, "TotalMatches")?.trim()?.toIntOrNull() ?: items.size
+            val total = tagText(xml, "TotalMatches")?.trim()?.toIntOrNull()
+                ?: throw IOException("CDS response missing TotalMatches")
             return BrowseResult(items, returned, total)
         }
 
@@ -228,7 +232,8 @@ class LumixUpnpBrowser(
             return if (list.length > 0) list.item(0).textContent?.trim() else null
         }
 
-        private val PN = Regex("DLNA\\.ORG_PN=([A-Za-z0-9_]+)")
+        private val PANASONIC_PN = Regex("""PANASONIC\.COM_PN=([A-Z0-9_]+)""", RegexOption.IGNORE_CASE)
+        private val DLNA_PN = Regex("""DLNA\.ORG_PN=([A-Z0-9_]+)""", RegexOption.IGNORE_CASE)
 
         private fun parseItem(el: Element): MediaItem? {
             val id = el.getAttribute("id").ifBlank { return null }
@@ -248,12 +253,17 @@ class LumixUpnpBrowser(
                 if (url.isEmpty()) continue
                 val info = res.getAttribute("protocolInfo")
                 val mime = info.split(':').getOrNull(2).orEmpty()
-                val pn = PN.find(info)?.groupValues?.get(1).orEmpty()
+                // TX3 advertises both JPEG_MED and CAM_LRGTN, and CAM_RAW_JPG is a JPEG.
+                val pn = (PANASONIC_PN.find(info) ?: DLNA_PN.find(info))?.groupValues?.get(1).orEmpty().uppercase()
                 val size = res.getAttribute("size").toLongOrNull() ?: -1L
                 val isVideoRes = mime.startsWith("video/") || url.endsWith(".MP4", true) || url.endsWith(".MOV", true)
                 when {
-                    pn == "CAM_TN" -> thumb = url
-                    pn == "CAM_LRGTN" -> large = url
+                    pn == "CAM_TN" || pn == "JPEG_TN" -> thumb = url
+                    pn == "CAM_LRGTN" || pn == "JPEG_MED" || pn == "JPEG_SM" -> large = url
+                    pn == "CAM_RAW_JPG" || pn == "CAM_FOCUS_SELECT_MP4" -> {
+                        original = url
+                        originalSize = size
+                    }
                     pn.startsWith("CAM_RAW") || url.endsWith(".RW2", true) -> { raw = url; rawSize = size }
                     pn.contains("ORG") || isVideoRes || (pn.isEmpty() && mime.startsWith("image/")) -> {
                         if (original == null || isVideoRes) { original = url; originalSize = size }

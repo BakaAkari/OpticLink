@@ -13,6 +13,11 @@ object OpticFujiRoutes {
     const val TAB_SHUTTER = "shutter"
     const val TAB_SETTINGS = "settings"
 
+    /** Null means the displayed picture does not belong to the selected body. */
+    var queueUpdates: kotlinx.coroutines.flow.Flow<*> = kotlinx.coroutines.flow.emptyFlow<Unit>()
+    var queuedImport: (String) -> Boolean? = { null }
+    var setQueuedImport: (String, Boolean) -> Unit = { _, _ -> }
+
     @Volatile var versionName: String = "1.0.0"
     @Volatile var versionCode: Int = 1
 

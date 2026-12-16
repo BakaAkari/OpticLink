@@ -6,7 +6,6 @@
 
     <!-- Tabs -->
     <string name="optic_tab_hub">Body</string>
-    <string name="optic_tab_reader">Reader</string>
     <string name="optic_tab_gallery">Gallery</string>
     <string name="optic_tab_live">Live</string>
     <string name="optic_tab_shutter">Shutter</string>
@@ -15,7 +14,6 @@
     <!-- Brands -->
     <string name="optic_brand_fuji" translatable="false">FUJIFILM</string>
     <string name="optic_brand_lumix" translatable="false">LUMIX</string>
-    <string name="optic_brand_usb">USB-C SD</string>
 
     <!-- Status Pills -->
     <string name="optic_state_offline">Standby</string>
@@ -23,7 +21,6 @@
     <string name="optic_state_wifi">Wi-Fi</string>
     <string name="optic_state_connecting">Linking</string>
     <string name="optic_state_error">Retry</string>
-    <string name="optic_state_usb_ready">USB-C Ready</string>
 
     <!-- Hub Actions -->
     <string name="optic_action_connect_wifi">Wi-Fi Link</string>
@@ -34,7 +31,6 @@
     <string name="optic_action_ble_connecting">BLE…</string>
     <string name="optic_action_ble_disconnect">Drop BLE</string>
     <string name="optic_action_pair_new">Pair</string>
-    <string name="optic_action_import_sd">Import SD</string>
     <string name="optic_action_open_gallery">Gallery</string>
     <string name="optic_action_live_view">Live View</string>
     <string name="optic_action_manual_wifi">Manual Wi-Fi</string>
@@ -60,8 +56,6 @@
     <string name="optic_lumix_garage_ble_hint">Connect Lumix BLE inside the app (never in OS Bluetooth). Camera Wi-Fi and BLE menus are mutually exclusive.</string>
 
     <!-- Gallery -->
-    <string name="optic_gallery_camera">Camera</string>
-    <string name="optic_gallery_local">Local</string>
     <string name="optic_gallery_all">All</string>
     <string name="optic_gallery_picked">Picked</string>
     <string name="optic_gallery_photo">Photo</string>
@@ -97,7 +91,13 @@
     <string name="optic_shutter_need_link">Link BLE or Wi-Fi</string>
     <string name="optic_shutter_nd_base">Base</string>
     <string name="optic_shutter_nd_stops">ND Stops</string>
-    <string name="optic_shutter_nd_apply">Use as Bulb</string>
+    <string name="optic_tx3_setup">Camera set to M · T (max ~120s)</string>
+    <string name="optic_fuji_setup">Camera set to M · BULB · Mechanical</string>
+    <string name="optic_other_setup">Camera set for Bluetooth long exposure</string>
+    <string name="optic_timer_ended">Timer ended · Check photo</string>
+    <string name="optic_timed_release">BLE timer</string>
+    <string name="optic_timer_range">Timer range 1–%1$d s</string>
+    <string name="optic_set_body">Set camera and confirm below</string>
 
     <!-- Studio / Settings Pages -->
     <string name="optic_set_page_devices">Devices</string>
@@ -133,10 +133,6 @@
     <string name="optic_share_preparing">Preparing…</string>
     <string name="optic_share_failed">Share failed</string>
 
-    <!-- SD Reader -->
-    <string name="optic_sd_select_folder">Select DCIM / SD</string>
-    <string name="optic_sd_scanning">Scanning SD…</string>
-    <string name="optic_sd_done">Imported %1$d · Skipped %2$d</string>
 
     <!-- Bluetooth & Lumix Link Feedback -->
     <string name="optic_bt_permission_required">Bluetooth permission required</string>
@@ -155,4 +151,14 @@
     <string name="optic_qr_camera_permission">Camera permission required to scan QR</string>
     <string name="optic_qr_connecting">Scanned %1$s · Linking…</string>
     <string name="optic_qr_unrecognized">Unrecognized camera QR: %1$s</string>
+    <string name="optic_nd_edit">Edit</string>
+    <string name="optic_gallery_choose_camera">Choose a camera to browse its photos and videos</string>
+    <string name="optic_gallery_select">Choose camera</string>
+    <string name="optic_edit_imports">Edit imported photos</string>
+    <string name="optic_gallery_no_match">No media matches this filter</string>
+    <string name="optic_no_imports">No photos imported from a camera yet</string>
+    <string name="optic_viewer_details">Details and more</string>
+    <string name="optic_viewer_save_raw">Save RAW</string>
+    <string name="optic_viewer_unpick">Remove star</string>
+    <string name="optic_viewer_unreject">Undo rejection</string>
 </resources>

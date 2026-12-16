@@ -1,0 +1,4 @@
+<resources>
+    <string name="viewer_add_pending">加入待导入</string>
+    <string name="viewer_remove_pending">取消待导入</string>
+</resources>

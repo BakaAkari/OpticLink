@@ -14,6 +14,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.net.DatagramSocket
+import java.io.IOException
+import io.github.bakaakari.lumixlink.protocol.DirectoryUnavailable
+import io.github.bakaakari.lumixlink.protocol.MediaItem
 
 /** One live Wi-Fi link to a Panasonic LUMIX camera. */
 class CameraSession(
@@ -45,8 +48,8 @@ class CameraSession(
      * Switches play/rec only when needed; leaving rec always stops the stream first.
      * Retries when the camera returns `err_busy` during rapid mode transitions (verified on DC-TX3).
      */
-    suspend fun ensureMode(target: String) = modeLock.withLock {
-        if (mode == target) return@withLock
+    suspend fun ensureMode(target: String, force: Boolean = false) = modeLock.withLock {
+        if (!force && mode == target) return@withLock
         if (target == "play" && mode == "rec") runCatching { client.stopStream() }
         repeat(3) { attempt ->
             val r = if (target == "play") client.playMode() else client.recMode()
@@ -60,9 +63,40 @@ class CameraSession(
                 log("Mode switch → $target returned err_busy (retry ${attempt + 1})")
                 delay(900)
             } else {
+                if (force) {
+                    if (client.keepAlive()?.camMode == target) {
+                        mode = target
+                        return@withLock
+                    }
+                    throw IOException("Camera refused $target mode")
+                }
                 return@withLock
             }
         }
+    }
+
+    /** A cached play state does not mean TX3 has published its media directory yet. */
+    suspend fun firstMediaPage(pageSize: Int): Pair<Int, List<MediaItem>> {
+        ensureMode("play", force = true)
+        repeat(3) { attempt ->
+            if (attempt > 0) delay(450L * attempt)
+            val count = client.getContentInfo().takeIf { it.ok }?.let { LumixWifiClient.parseContentCount(it.body) }
+            log("Gallery playback attempt=${attempt + 1}, media count=${count ?: "unknown"}")
+            try {
+                val total = count?.takeIf { it > 0 } ?: upnp.totalCount()
+                if (total > 0) {
+                    val items = upnp.newestPage(total, 0, pageSize)
+                    if (items.isNotEmpty()) return total to items
+                } else if (attempt > 0) {
+                    return 0 to emptyList()
+                }
+            } catch (missing: DirectoryUnavailable) {
+                // A 701 alone never establishes that the card is empty.
+                if (count == 0 && attempt == 2) return 0 to emptyList()
+                if (attempt == 2) throw missing
+            }
+        }
+        throw IOException("Camera reported media but sent no items")
     }
 
     /** Independent ~0.8 Hz keep-alive via plain `mode=getstate`; [onLost] after 5 consecutive misses. */

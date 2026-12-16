@@ -56,7 +56,7 @@ enum class CameraStatus(@param:StringRes val label: Int, @param:ColorRes val col
                 joining = state is CameraPhotos.State.Busy,
                 bluetooth = CameraLinkService.instance?.ready == true,
                 failed = state is CameraPhotos.State.Failed,
-                cameraOn = FujifilmCamera.isOn(context),
+                cameraOn = false, // Presence alone does not imply a connection attempt.
                 searching = CameraAutoConnect.searching ||
                     (CameraLinkService.running && CameraLinkService.instance?.ready != true),
             )

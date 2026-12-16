@@ -54,6 +54,12 @@ data class CamState(
     }
 }
 
+/** Outcome of a setsetting/getsetting round-trip; [value] is the body's read-back value. */
+data class SettingResult(val type: String, val result: String, val value: String?) {
+    val ok: Boolean get() = result == "ok"
+    val supported: Boolean get() = result != "err_non_support" && !(result.startsWith("err_") && value == null)
+}
+
 enum class AccessResult { GRANTED, DENIED, WRONG_MODE, TIMEOUT }
 
 /**
@@ -183,12 +189,39 @@ class LumixWifiClient(
     fun setSetting(type: String, value: String) =
         cmd("mode=setsetting&type=$type&value=${URLEncoder.encode(value, "UTF-8")}")
 
+    fun getSetting(type: String) = cmd("mode=getsetting&type=$type")
+
+    /**
+     * Writes a setting then reads it back so the UI shows what the body actually applied.
+     * Image App bodies answer `err_non_support` for settings they do not expose remotely.
+     */
+    fun applySetting(type: String, value: String): SettingResult {
+        val w = setSetting(type, value)
+        if (!w.ok) return SettingResult(type, w.result, null)
+        val r = runCatching { getSetting(type) }.getOrNull()
+        return SettingResult(type, w.result, r?.takeIf { it.ok }?.let { parseSettingValue(it.body, type) })
+    }
+
+    fun readSetting(type: String): SettingResult {
+        val r = getSetting(type)
+        return SettingResult(type, r.result, parseSettingValue(r.body, type))
+    }
+
     fun startStream(udpPort: Int) = cmd("mode=startstream&value=$udpPort")
 
     /** Must always be sent when leaving live view, or the camera can wedge into err_busy. */
     fun stopStream() = cmd("mode=stopstream")
 
     companion object {
+        // Attribute order is not a contract. Never display another setting as confirmation.
+        fun parseSettingValue(xml: String?, type: String): String? {
+            if (xml.isNullOrBlank()) return null
+            Regex("<settingvalue[^>]*?\\s${Regex.escape(type)}=\"([^\"]*)\"").find(xml)
+                ?.let { return it.groupValues[1].trim().ifEmpty { null } }
+            return Regex("<settingvalue>(.*?)</settingvalue>", RegexOption.DOT_MATCHES_ALL).find(xml)
+                ?.groupValues?.get(1)?.trim()?.ifEmpty { null }
+        }
+
         private val MODEL_NAME = Regex("<modelname>(.*?)</modelname>", RegexOption.DOT_MATCHES_ALL)
         private val TOTAL_CONTENT = Regex("<total_content_number>(\\d+)</total_content_number>")
         private val RESERVED_TOKENS = setOf("encrypted", "upload", "remote", "ok", "ok_under_research_no_msg")

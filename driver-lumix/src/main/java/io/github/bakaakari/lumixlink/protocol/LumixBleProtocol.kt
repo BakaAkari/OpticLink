@@ -92,12 +92,19 @@ object LumixBleProtocol {
         SLEEP_POW_ON_AUTOTRANS(8), SLEEP_POW_OFF_FAST_AUTOTRANS(9), SLEEP_POW_ON_FAST_AUTOTRANS(10),
         UNKNOWN(-1);
 
+        val reportsPowerOff: Boolean
+            get() = this == SLEEP_POW_OFF || this == SLEEP_POW_OFF_FAST || this == SLEEP_POW_OFF_FAST_AUTOTRANS
+
         companion object {
             fun of(code: Int): AdvertState = entries.firstOrNull { it.code == code } ?: UNKNOWN
         }
     }
 
-    data class Advert(val state: AdvertState, val rawState: Int, val serial: String)
+    data class Advert(val state: AdvertState, val rawState: Int, val serial: String) {
+        fun allowsAutoLink(target: String, started: Long, seen: Long, now: Long): Boolean =
+            state == AdvertState.NORMAL && rawState == 0 && seen >= started &&
+                now - seen in 0L..1_000_000_000L && MultiCameraPolicy.normalizeSerial(serial) == target
+    }
 
     // ---- Client identity -------------------------------------------------------------
 

@@ -54,6 +54,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import io.github.bakaakari.lumixlink.CameraSession
 import io.github.bakaakari.lumixlink.LumixHub
+import io.github.bakaakari.lumixlink.WifiLink
+import io.github.bakaakari.lumixlink.protocol.SettingResult
 import io.github.bakaakari.lumixlink.protocol.LatestFrameSlot
 import io.github.bakaakari.lumixlink.protocol.LumixLiveViewReceiver
 import io.github.bakaakari.lumixlink.protocol.LumixWifiClient
@@ -71,11 +73,25 @@ import io.github.bakaakari.opticlink.design.components.TactileSurface
 import io.github.bakaakari.opticlink.design.components.TelemetryChip
 import io.github.bakaakari.opticlink.design.theme.LocalBrandPalette
 import io.github.bakaakari.opticlink.design.theme.OpticColors
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+/** Outlives the composable so `stopstream` still reaches the camera after the screen leaves. */
+private val liveViewIo = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+private data class QSetting(val type: String, val label: String, val values: List<String>)
+
+private val Q_SETTINGS = listOf(
+    QSetting("iso", "ISO", listOf("auto", "100", "400", "1600", "3200")),
+    QSetting("whitebalance", "WB", listOf("auto", "daylight", "cloudy", "shade", "halogen")),
+    QSetting("exposure", "EV", listOf("-6/3", "-3/3", "0", "3/3", "6/3")),
+)
 
 /**
  * Zero-scroll Lumix UDP MJPEG Live View viewfinder with Touch AF, live StudioHistogram,
@@ -84,7 +100,7 @@ import kotlinx.coroutines.withContext
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun OpticLiveViewScreen(
-    onOpenLumixManualWifi: () -> Unit = {},
+    requestWifi: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalBrandPalette.current
@@ -101,6 +117,13 @@ fun OpticLiveViewScreen(
     var afPoint by remember { mutableStateOf<Offset?>(null) }
     var focalMm by remember { mutableIntStateOf(wifi.focalMm ?: 24) }
     var receiver by remember { mutableStateOf<LumixLiveViewReceiver?>(null) }
+    var streamJob by remember { mutableStateOf<Job?>(null) }
+    var streamSession by remember { mutableStateOf<CameraSession?>(null) }
+    var userStopped by remember { mutableStateOf(false) }
+    val qValues = remember { mutableStateOf<Map<String, SettingResult>>(emptyMap()) }
+    var qBusy by remember { mutableStateOf(false) }
+    var qMessage by remember { mutableStateOf<String?>(null) }
+    val connecting = session == null && (wifi.link == WifiLink.JOINING || wifi.link == WifiLink.PAIRING)
 
     LaunchedEffect(wifi.focalMm) {
         wifi.focalMm?.let { focalMm = it }
@@ -113,23 +136,31 @@ fun OpticLiveViewScreen(
 
     fun stopStream() {
         streaming = false
+        streamJob?.cancel()
+        streamJob = null
         receiver?.stop()
         receiver = null
-        sendCmd { it.client.stopStream() }
+        val target = streamSession ?: session
+        streamSession = null
+        // Detached: the composition scope may already be cancelled (tab switch / dispose).
+        if (target != null) liveViewIo.launch { runCatching { target.client.stopStream() } }
     }
 
     fun startStream() {
         val active = session ?: return
         if (streaming) return
         streaming = true
-        scope.launch(Dispatchers.IO) {
+        streamSession = active
+        streamJob = scope.launch(Dispatchers.IO) {
+            var rx: LumixLiveViewReceiver? = null
             try {
                 active.ensureMode("rec")
                 val slot = LatestFrameSlot()
-                val rx = LumixLiveViewReceiver(requestedPort = 0, bindSocket = active.bindSocket, onFrame = slot::offer)
+                rx = LumixLiveViewReceiver(requestedPort = 0, bindSocket = active.bindSocket, onFrame = slot::offer)
                 val port = rx.start()
-                receiver = rx
-                active.client.startStream(port)
+                withContext(Dispatchers.Main) { receiver = rx }
+                val r = active.client.startStream(port)
+                if (!r.ok) error("startstream ${r.result}")
                 var frameCount = 0
                 while (isActive && streaming) {
                     val bytes = slot.take()
@@ -150,12 +181,50 @@ fun OpticLiveViewScreen(
                         delay(16)
                     }
                 }
-            } catch (_: Exception) {
-                withContext(Dispatchers.Main) { streaming = false }
+            } catch (e: Exception) {
+                rx?.stop()
+                if (e !is kotlinx.coroutines.CancellationException) {
+                    runCatching { active.client.stopStream() }
+                    withContext(Dispatchers.Main + kotlinx.coroutines.NonCancellable) {
+                        streaming = false
+                        receiver = null
+                        streamSession = null
+                    }
+                }
             }
         }
     }
 
+    LaunchedEffect(session) {
+        val s = session
+        if (s == null) {
+            if (streaming) stopStream()
+            frame = null
+        } else {
+            if (streamSession != null && streamSession !== s) stopStream()
+            if (!userStopped) startStream()
+        }
+    }
+
+    fun readQ() {
+        val active = session ?: return
+        qBusy = true
+        qMessage = null
+        scope.launch(Dispatchers.IO) {
+            val read = Q_SETTINGS.associate { q ->
+                q.type to (runCatching { active.client.readSetting(q.type) }.getOrNull() ?: SettingResult(q.type, "err_io", null))
+            }
+            withContext(Dispatchers.Main) {
+                qValues.value = read
+                qBusy = false
+            }
+        }
+    }
+
+    DisposableEffect(streaming) {
+        io.github.bakaakari.opticlink.CameraIdleGuard.viewing = streaming
+        onDispose { io.github.bakaakari.opticlink.CameraIdleGuard.viewing = false }
+    }
     DisposableEffect(Unit) {
         onDispose { stopStream() }
     }
@@ -206,24 +275,28 @@ fun OpticLiveViewScreen(
                 ) {
                     Icon(OpticIcons.Viewfinder, null, tint = OpticColors.TextMuted, modifier = Modifier.size(36.dp))
                     Text(
-                        text = if (session == null) stringResource(R.string.optic_live_no_wifi) else "${focalMm}mm",
+                        text = when {
+                            connecting -> stringResource(R.string.optic_live_connecting)
+                            session == null -> stringResource(R.string.optic_live_no_wifi)
+                            streaming -> stringResource(R.string.optic_live_connecting)
+                            else -> "${focalMm}mm"
+                        },
                         style = MaterialTheme.typography.titleSmall,
                         color = OpticColors.TextSecondary,
                     )
-                    if (session == null) {
+                    if (session == null && !connecting) {
                         OpticActionButton(
-                            text = stringResource(R.string.optic_action_connect_wifi),
+                            text = stringResource(if (wifi.link == WifiLink.ERROR) R.string.optic_live_retry else R.string.optic_action_connect_wifi),
                             onClick = {
-                                OpticCoordinator.prepareWifiFor(CameraBrand.LUMIX)
-                                LumixHub.connectWifi(onNeedManualOrQr = onOpenLumixManualWifi)
+                                requestWifi()
                             },
                             height = 44.dp,
                             modifier = Modifier.fillMaxWidth(0.6f),
                         )
-                    } else if (!streaming) {
+                    } else if (session != null && !streaming) {
                         OpticActionButton(
                             text = stringResource(R.string.optic_live_start),
-                            onClick = { startStream() },
+                            onClick = { userStopped = false; startStream() },
                             height = 44.dp,
                             modifier = Modifier.fillMaxWidth(0.55f),
                         )
@@ -257,7 +330,9 @@ fun OpticLiveViewScreen(
                     TelemetryChip(
                         text = if (streaming) "LIVE" else "IDLE",
                         color = if (streaming) palette.primary else OpticColors.TextMuted,
-                        onClick = { if (streaming) stopStream() else startStream() },
+                        onClick = {
+                            if (streaming) { userStopped = true; stopStream() } else { userStopped = false; startStream() }
+                        },
                     )
                     TelemetryChip(
                         text = stringResource(R.string.optic_live_hist),
@@ -268,7 +343,7 @@ fun OpticLiveViewScreen(
                 TelemetryChip(
                     text = stringResource(R.string.optic_live_qmenu),
                     color = OpticColors.TextPrimary,
-                    onClick = { if (session != null) showQMenu = true },
+                    onClick = { if (session != null) { showQMenu = true; readQ() } },
                 )
             }
 
@@ -307,7 +382,7 @@ fun OpticLiveViewScreen(
         ) {
             TactileSurface(
                 onClick = {
-                    if (streaming) stopStream() else startStream()
+                    if (streaming) { userStopped = true; stopStream() } else { userStopped = false; startStream() }
                 },
                 enabled = session != null,
                 cornerRadius = 16.dp,
@@ -327,7 +402,7 @@ fun OpticLiveViewScreen(
             TactileSurface(
                 onClick = {
                     view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
-                    sendCmd { it.client.capture() }
+                    sendCmd { it.ensureMode("rec"); it.client.capture() }
                 },
                 enabled = session != null,
                 cornerRadius = 26.dp,
@@ -346,8 +421,9 @@ fun OpticLiveViewScreen(
             TactileSurface(
                 onClick = {
                     view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+                    val recording = wifi.recording
                     sendCmd {
-                        if (wifi.recording) it.client.videoRecStop() else it.client.videoRecStart()
+                        if (recording) it.client.videoRecStop() else { it.ensureMode("rec"); it.client.videoRecStart() }
                     }
                 },
                 enabled = session != null,
@@ -391,15 +467,44 @@ fun OpticLiveViewScreen(
                     .padding(horizontal = 20.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Text("Q-MENU", style = MaterialTheme.typography.titleMedium, color = OpticColors.TextPrimary)
-                QMenuRow("ISO", listOf("auto", "100", "400", "1600", "3200")) { v ->
-                    sendCmd { it.client.setSetting("iso", v) }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Q-MENU", style = MaterialTheme.typography.titleMedium, color = OpticColors.TextPrimary)
+                    Spacer(Modifier.weight(1f))
+                    Text(
+                        text = qMessage ?: if (qBusy) stringResource(R.string.optic_live_reading) else "",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = OpticColors.TextSecondary,
+                        maxLines = 1,
+                    )
                 }
-                QMenuRow("WB", listOf("auto", "daylight", "cloudy", "shade", "halogen")) { v ->
-                    sendCmd { it.client.setSetting("whitebalance", v) }
-                }
-                QMenuRow("EV", listOf("-6/3", "-3/3", "0", "3/3", "6/3")) { v ->
-                    sendCmd { it.client.setSetting("exposure", v) }
+                val unconfirmed = stringResource(R.string.optic_live_unconfirmed)
+                val appliedFmt = stringResource(R.string.optic_live_applied)
+                val rejectedFmt = stringResource(R.string.optic_live_rejected)
+                Q_SETTINGS.forEach { q ->
+                    val current = qValues.value[q.type]
+                    QMenuRow(
+                        label = q.label,
+                        values = q.values,
+                        current = current?.value,
+                        supported = current?.supported ?: true,
+                        enabled = !qBusy && session != null,
+                    ) { v ->
+                        val active = session ?: return@QMenuRow
+                        qBusy = true
+                        scope.launch(Dispatchers.IO) {
+                            val res = runCatching { active.client.applySetting(q.type, v) }
+                                .getOrElse { SettingResult(q.type, it.message ?: "err_io", null) }
+                            withContext(Dispatchers.Main) {
+                                qValues.value = qValues.value + (q.type to res)
+                                qBusy = false
+                                qMessage = when {
+                                    !res.ok -> rejectedFmt.format(q.label, res.result)
+                                    res.value == null -> unconfirmed.format(q.label)
+                                    else -> appliedFmt.format(q.label, res.value)
+                                }
+                            }
+                        }
+                    }
                 }
                 Spacer(Modifier.height(8.dp))
             }
@@ -411,23 +516,31 @@ fun OpticLiveViewScreen(
 private fun QMenuRow(
     label: String,
     values: List<String>,
+    current: String?,
+    supported: Boolean,
+    enabled: Boolean,
     onPick: (String) -> Unit,
 ) {
-    var selected by remember { mutableStateOf<String?>(null) }
     val palette = LocalBrandPalette.current
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(label, style = MaterialTheme.typography.labelSmall, color = OpticColors.TextMuted)
+        Row {
+            Text(label, style = MaterialTheme.typography.labelSmall, color = OpticColors.TextMuted)
+            Spacer(Modifier.weight(1f))
+            Text(
+                text = if (!supported) stringResource(R.string.optic_live_unsupported) else current?.uppercase() ?: "—",
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = if (supported) palette.primary else OpticColors.TextMuted,
+            )
+        }
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             values.forEach { v ->
-                val active = selected == v
+                val active = supported && current != null && current.equals(v, ignoreCase = true)
                 TactileSurface(
-                    onClick = {
-                        selected = v
-                        onPick(v)
-                    },
+                    onClick = { onPick(v) },
+                    enabled = enabled && supported,
                     cornerRadius = 12.dp,
                     backgroundColor = if (active) palette.primary.copy(alpha = 0.2f) else OpticColors.Surface,
                     borderColor = if (active) palette.primary else OpticColors.Border,
@@ -438,7 +551,11 @@ private fun QMenuRow(
                     Text(
                         text = v.uppercase(),
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = if (active) palette.primary else OpticColors.TextPrimary,
+                        color = when {
+                            !supported -> OpticColors.TextMuted
+                            active -> palette.primary
+                            else -> OpticColors.TextPrimary
+                        },
                     )
                 }
             }

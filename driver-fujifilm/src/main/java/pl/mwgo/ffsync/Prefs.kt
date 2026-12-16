@@ -34,7 +34,7 @@ class Prefs(context: Context) {
 
     /** Whether powering on another paired Fujifilm camera automatically switches to it while idle. */
     var autoSwitchCamera: Boolean
-        get() = prefs.getBoolean(KEY_AUTO_SWITCH_CAMERA, true)
+        get() = prefs.getBoolean(KEY_AUTO_SWITCH_CAMERA, false)
         set(value) = prefs.edit().putBoolean(KEY_AUTO_SWITCH_CAMERA, value).apply()
 
     /** The paired camera watched, by its Bluetooth address; empty until one is chosen. */

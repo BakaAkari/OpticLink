@@ -1,5 +1,8 @@
 package pl.mwgo.ffsync
 
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.launch
+
 import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -88,7 +91,6 @@ class PhotoViewerActivity : ScreenActivity() {
     private var skippedKeys: Set<String> = emptySet()
     private var syncOnOpen = false
     /** Auto-connect in fast browse mode once per gallery visit; never loops after a cancel or failure. */
-    private var autoConnectTried = false
     /** Set when the user explicitly disconnects or cancels; keeps auto-connect quiet until they ask again. */
     private var userDisconnected = false
     /** Thrown away but still undoable; out of every list meanwhile. */
@@ -112,26 +114,6 @@ class PhotoViewerActivity : ScreenActivity() {
     private var fetchingVideo: String? = null
     /** Pictures being brought down on their own, asked for with their button or the action bar. */
     private val fetchingKeys = mutableSetOf<String>()
-    private val sdTreeLauncher = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocumentTree()) { uri ->
-        if (uri == null) return@registerForActivityResult
-        runCatching {
-            contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
-        val started = SdCardImporter.importTree(this, uri) { result ->
-            val message = when {
-                result.cancelled -> getString(R.string.sd_import_cancelled, result.imported)
-                result.imported == 0 -> getString(R.string.sd_import_nothing_new, result.skipped)
-                result.geotagged > 0 -> getString(R.string.sd_import_done_geo, result.imported, result.geotagged)
-                else -> getString(R.string.sd_import_done, result.imported, result.skipped)
-            }
-            snack(message).show()
-            refresh()
-        }
-        if (!started) {
-            snack(getString(R.string.sd_import_busy), Snackbar.LENGTH_SHORT).show()
-        }
-        showTransfer()
-    }
     private val editor = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()) { result ->
         val written = result.data?.data ?: return@registerForActivityResult
         photos.firstOrNull { it.uri == written }?.let { overwritten ->
@@ -175,6 +157,8 @@ class PhotoViewerActivity : ScreenActivity() {
     }
     /** Opened on the tiles: they go back to where they were left, once the pictures are in. */
     private var restoreTiles = false
+    /** Picture asked for by the caller, opened once it is listed. */
+    private var openKey: String? = null
 
     /** Back from one picture goes to the tiles; only from those does it leave. */
     private val leavePicture = object : androidx.activity.OnBackPressedCallback(true) {
@@ -235,6 +219,7 @@ class PhotoViewerActivity : ScreenActivity() {
         binding.selectionAll.setOnClickListener { toggleAll() }
         binding.selectionDelete.setOnClickListener { confirmDeleteSelection() }
         syncOnOpen = savedInstanceState == null && intent.getBooleanExtra(EXTRA_SYNC, false)
+        if (savedInstanceState == null) openKey = intent.getStringExtra(EXTRA_KEY)
         if (savedInstanceState == null && intent.getBooleanExtra(EXTRA_GRID, false)) {
             binding.grid.visibility = View.VISIBLE
             binding.pager.visibility = View.INVISIBLE
@@ -311,23 +296,16 @@ class PhotoViewerActivity : ScreenActivity() {
         }
         CameraPhotos.onChange = { refresh() }
         CameraPhotos.onProgress = { showTransfer() }
-        SdCardImporter.onChange = { refresh() }
-        SdCardImporter.onProgress = { showTransfer() }
         CameraLinkService.onChange = { updateCameraLink() }
-        CameraAutoConnect.onStateChange = { updateCameraLink() }
         OfflineTrackRecorder.sync(this)
-        CameraAutoConnect.startIfNeeded(this)
         main.post(linkCheck)
         CameraPhotos.held = true
         refresh()
         // Held open from the shutter window: what is still only on the camera comes down at once.
         if (syncOnOpen) {
             syncOnOpen = false
-            autoConnectTried = true
             userDisconnected = false
             importRemaining()
-        } else {
-            tryAutoConnect()
         }
     }
 
@@ -335,11 +313,7 @@ class PhotoViewerActivity : ScreenActivity() {
         super.onPause()
         CameraPhotos.onChange = null
         CameraPhotos.onProgress = null
-        SdCardImporter.onChange = null
-        SdCardImporter.onProgress = null
         CameraLinkService.onChange = null
-        CameraAutoConnect.onStateChange = null
-        CameraAutoConnect.stop()
         main.removeCallbacks(linkCheck)
         CameraPhotos.held = false
         // Leaving is not undoing.
@@ -470,7 +444,15 @@ class PhotoViewerActivity : ScreenActivity() {
                 restoreTilesPlace()
             }
         }
-        current?.let { key -> photos.indexOfFirst { it.key == key }.takeIf { it >= 0 }?.let(pageLayout::scrollToPosition) }
+        val wanted = openKey
+        val wantedAt = wanted?.let { key -> photos.indexOfFirst { it.key == key } } ?: -1
+        if (wantedAt >= 0) {
+            openKey = null
+            pageLayout.scrollToPosition(wantedAt)
+            binding.pager.post { if (!isDestroyed) updateCaption() }
+        } else {
+            current?.let { key -> photos.indexOfFirst { it.key == key }.takeIf { it >= 0 }?.let(pageLayout::scrollToPosition) }
+        }
         showFilters(offered, slots, films, pickedCount, unimportedPicked)
         showNote()
         if (selecting) {
@@ -484,14 +466,7 @@ class PhotoViewerActivity : ScreenActivity() {
 
     /** Getting connected, failed, or how far the picture coming down is. */
     private fun showNote() {
-        val sdState = SdCardImporter.state
         val note = when {
-            sdState is SdCardImporter.State.Scanning -> getString(R.string.sd_import_scanning)
-            sdState is SdCardImporter.State.Importing -> {
-                val base = getString(R.string.sd_import_progress, sdState.index + 1, sdState.total, sdState.filename)
-                val speed = sdState.bytesPerSecond.takeIf { it > 0 }?.let { "${CameraTransfer.megabytes(it)}/s" }
-                if (speed != null) "$base · $speed" else base
-            }
             CameraPhotos.state is CameraPhotos.State.Busy -> {
                 val state = CameraPhotos.state as CameraPhotos.State.Busy
                 state.detail ?: getString(state.step)
@@ -550,34 +525,7 @@ class PhotoViewerActivity : ScreenActivity() {
         }
     }
 
-    /**
-     * Automatically joins the camera's Wi-Fi in fast browse/thumbnail mode when opening the gallery
-     * (or as soon as Bluetooth comes ready), without bulk-downloading full originals.
-     */
-    private fun tryAutoConnect() {
-        val prefs = Prefs(this)
-        val bleReady = CameraLinkService.instance?.ready == true
-        val savedWifiVisible = !bleReady && FujifilmCamera.mayBeOnWifi(this) && FujifilmCamera.wifiVisible(this)
-        val sequenceRunning = CameraLinkService.currentSequenceState() is ShutterSequence.State.Running
-        if (!GalleryAutoConnect.shouldConnect(
-                autoConnectEnabled = prefs.galleryAutoConnect,
-                cameraEnabled = prefs.cameraEnabled,
-                cameraConfigured = prefs.cameraAddress.isNotEmpty(),
-                bleReady = bleReady,
-                savedWifiVisible = savedWifiVisible,
-                wifiAlreadyActive = CameraPhotos.active,
-                alreadyTriedThisVisit = autoConnectTried,
-                userDisconnected = userDisconnected,
-                sequenceRunning = sequenceRunning,
-                syncOnOpen = syncOnOpen,
-            )
-        ) return
-        autoConnectTried = true
-        CameraPhotos.connect(this) { refresh() }
-    }
-
     private fun updateCameraLink() {
-        tryAutoConnect()
         val state = CameraPhotos.state
         // On as the camera notification says, though Bluetooth may lag after a session on Wi-Fi.
         linkOn = CameraLinkService.instance?.ready == true || CameraPhotos.active ||
@@ -613,19 +561,8 @@ class PhotoViewerActivity : ScreenActivity() {
         bindLinkPill(binding.gridLink, state, label, ring)
         bindLinkPill(binding.cameraLinkBox, state, label, ring)
 
-        val sdState = SdCardImporter.state
-        val sdRunning = sdState !is SdCardImporter.State.Idle
-        binding.navSdImport.imageTintList = android.content.res.ColorStateList.valueOf(
-            if (sdRunning) LINK_ACCENT else android.graphics.Color.WHITE,
-        )
         val line = binding.transferProgressBar
         when {
-            sdState is SdCardImporter.State.Scanning -> indicate(line, null)
-            sdState is SdCardImporter.State.Importing -> {
-                val pct = SdCardImporter.progress?.let(CameraTransfer::overallPercent)
-                    ?: ((sdState.index * 100) / sdState.total.coerceAtLeast(1))
-                indicate(line, pct.coerceIn(0, 100))
-            }
             moving == null -> line.visibility = View.INVISIBLE
             transfer != null && transfer.second > 1 && overall != null -> indicate(line, overall)
             else -> indicate(line, moving.takeIf { it.totalBytes > 0 }?.let(CameraTransfer::percent))
@@ -698,7 +635,6 @@ class PhotoViewerActivity : ScreenActivity() {
             }
             else -> {
                 userDisconnected = false
-                autoConnectTried = true
                 CameraPhotos.connect(this) { refresh() }
             }
         }
@@ -791,7 +727,6 @@ class PhotoViewerActivity : ScreenActivity() {
             }
             EmptyAction.BROWSE, EmptyAction.WIFI -> {
                 userDisconnected = false
-                autoConnectTried = true
                 CameraPhotos.connect(this) { refresh() }
             }
             null -> return
@@ -876,13 +811,13 @@ class PhotoViewerActivity : ScreenActivity() {
 
     private fun wireChrome() {
         binding.viewerBack.setOnClickListener { showGrid() }
+        lifecycleScope.launch { OpticFujiRoutes.queueUpdates.collect { showDownloads() } }
         binding.viewerDownload.setOnClickListener { currentPhoto()?.let { downloadOne(it) } }
         binding.viewerShare.setOnClickListener { shareCurrent() }
         binding.viewerEdit.setOnClickListener { editCurrent() }
         binding.viewerInfo.setOnClickListener { openInfoForCurrent() }
         binding.viewerDelete.setOnClickListener { deleteCurrent() }
         binding.navBack.setOnClickListener { openHome() }
-        binding.navSdImport.setOnClickListener { launchSdImport() }
         binding.navSettings.setOnClickListener { openSettings() }
         binding.cullPick.setOnClickListener { toggleCurrentCull(pick = true) }
         binding.cullReject.setOnClickListener { toggleCurrentCull(pick = false) }
@@ -1002,14 +937,6 @@ class PhotoViewerActivity : ScreenActivity() {
         // Always tappable: on a protected card it says why a picture only on the camera stays.
         enable(binding.viewerDelete, photo != null)
         updateCullBar(photo)
-    }
-
-    private fun launchSdImport() {
-        if (SdCardImporter.isRunning) {
-            snack(getString(R.string.sd_import_busy), Snackbar.LENGTH_SHORT).show()
-            return
-        }
-        sdTreeLauncher.launch(null)
     }
 
     private fun updateCullBar(photo: CameraPhotos.Photo?) {
@@ -1152,6 +1079,15 @@ class PhotoViewerActivity : ScreenActivity() {
             return
         }
         if (photo.key in fetchingKeys) return
+        if (then == null && !CameraPhotos.active) {
+            val queued = OpticFujiRoutes.queuedImport(photo.key)
+            if (queued != null) {
+                OpticFujiRoutes.setQueuedImport(photo.key, !queued)
+                snack(getString(if (queued) R.string.viewer_queue_removed else R.string.viewer_queue_added)).show()
+                showDownloads()
+                return
+            }
+        }
         if (!CameraPhotos.reachable) {
             snack(getString(R.string.photos_switch_camera_on)).show()
             return
@@ -2093,7 +2029,6 @@ class PhotoViewerActivity : ScreenActivity() {
         }
         val nav = if (selecting) View.INVISIBLE else View.VISIBLE
         binding.navBack.visibility = nav
-        binding.navSdImport.visibility = nav
         binding.navSettings.visibility = nav
     }
 
@@ -2332,7 +2267,7 @@ class PhotoViewerActivity : ScreenActivity() {
                 }
             }
             // Behind the grid only the tile's light preview: the picture's own is read once the page is shown, see showPage.
-            if (binding.pager.visibility != View.VISIBLE) {
+            if (binding.pager.visibility != View.VISIBLE || CameraPhotos.state !is CameraPhotos.State.Ready) {
                 CameraPhotos.thumbnail(this@PhotoViewerActivity, photo, sibling = siblings[photo.key]) { bytes -> shown(bytes, false) }
                 return
             }
@@ -2351,7 +2286,9 @@ class PhotoViewerActivity : ScreenActivity() {
             val moving = CameraPhotos.progress?.takeIf { it.filename == photo.filename }
             val raw = photo.isRaw
             fullDownload.visibility = View.VISIBLE
+            val pending = if (!CameraPhotos.active) OpticFujiRoutes.queuedImport(photo.key) else null
             fullDownload.text = when {
+                pending != null -> getString(if (pending) R.string.viewer_queue_remove else R.string.viewer_queue_add)
                 moving != null -> getString(
                     if (raw) R.string.photos_raw_downloading else R.string.photos_full_downloading,
                     CameraTransfer.describeWithEta(moving),
@@ -2381,7 +2318,7 @@ class PhotoViewerActivity : ScreenActivity() {
                     }
                 }
             } else {
-                CameraPhotos.thumbnail(this@PhotoViewerActivity, photo, urgent = true) { bytes ->
+                CameraPhotos.thumbnail(this@PhotoViewerActivity, photo, urgent = CameraPhotos.state is CameraPhotos.State.Ready) { bytes ->
                     if (key == photo.key && image.drawable == null) decodeOff(bytes) { bitmap ->
                         if (key == photo.key && image.drawable == null && bitmap != null) image.setImageBitmap(bitmap)
                     }
@@ -2900,6 +2837,11 @@ class PhotoViewerActivity : ScreenActivity() {
         private const val HIDING = "hiding"
         private const val NEWEST_GLIDE_ROWS = 30
         const val EXTRA_SYNC = "sync"
+        /** [CameraPhotos.Photo.key] to open on, instead of the newest picture. */
+        const val EXTRA_KEY = "key"
+
+        fun intentAt(context: android.content.Context, key: String): android.content.Intent =
+            android.content.Intent(context, PhotoViewerActivity::class.java).putExtra(EXTRA_KEY, key)
 
         private const val MAX_SIDE = 4096
         /** An original this much wider than its bitmap is worth reading piece by piece when zoomed in. */

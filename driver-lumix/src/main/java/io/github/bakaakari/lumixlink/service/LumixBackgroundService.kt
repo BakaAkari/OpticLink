@@ -28,13 +28,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 
 /**
  * Keeps the BLE link (GPS push + clock sync) and/or low-power offline GPS track logger
@@ -42,7 +37,6 @@ import java.util.Locale
  */
 class LumixBackgroundService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
-    private var linkJob: Job? = null
     private var notifJob: Job? = null
     private var trackListener: LocationListener? = null
 
@@ -56,7 +50,7 @@ class LumixBackgroundService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
-        val wantBle = LumixHub.prefs.backgroundSync
+        val wantBle = false
         val wantTrack = LumixHub.prefs.offlineGpsTrack
         if (!wantBle && !wantTrack) {
             stopSelf()
@@ -69,40 +63,10 @@ class LumixBackgroundService : Service() {
 
         if (wantTrack) startTrackRecorder() else stopTrackRecorder()
 
-        if (wantBle && linkJob?.isActive != true) {
-            linkJob = scope.launch(Dispatchers.IO) {
-                while (isActive && LumixHub.prefs.backgroundSync) {
-                    if (!LumixHub.ble.isReady && LumixHub.ble.hasPermissions()) {
-                        val active = LumixHub.activeCamera
-                        val targetSerial = if (LumixHub.prefs.autoSwitchCamera) null else active?.serial
-                        runCatching { LumixHub.ble.link(targetSerial = targetSerial, useHardwareFilters = true) }
-                            .onFailure { LumixHub.log.add("Background BLE: ${it.message}") }
-                    }
-                    delay(30_000)
-                }
-            }
-        } else if (!wantBle) {
-            linkJob?.cancel()
-            linkJob = null
-        }
-
         if (notifJob?.isActive != true) {
             notifJob = scope.launch {
-                combine(LumixHub.ble.status, LumixHub.gpsTrack.pointCount) { st, pts -> st to pts }
-                    .collect { (st, pts) ->
-                        val text = buildString {
-                            if (LumixHub.prefs.backgroundSync) {
-                                append(st.link.name)
-                                st.deviceName?.let { append(" · ").append(it) }
-                                st.clockSyncedAt?.let {
-                                    append(" · ").append(SimpleDateFormat("HH:mm", Locale.US).format(Date(it)))
-                                }
-                            }
-                            if (LumixHub.prefs.offlineGpsTrack) {
-                                if (isNotEmpty()) append(" · ")
-                                append("GPS Track $pts")
-                            }
-                        }.ifEmpty { getString(R.string.lumix_bg_starting) }
+                LumixHub.gpsTrack.pointCount.collect { pts ->
+                        val text = "GPS Track $pts"
                         runCatching {
                             getSystemService(NotificationManager::class.java).notify(NOTIF_ID, notification(text))
                         }
@@ -204,7 +168,7 @@ class LumixBackgroundService : Service() {
         const val ACTION_STOP = "io.github.bakaakari.lumixlink.STOP_BG"
 
         fun sync(ctx: Context): Boolean {
-            val need = LumixHub.prefs.backgroundSync || LumixHub.prefs.offlineGpsTrack
+            val need = LumixHub.prefs.offlineGpsTrack
             return if (need) start(ctx) else { stop(ctx); true }
         }
 

@@ -481,16 +481,6 @@
     <string name="shutter_predelay_chip">预延迟 %1$s</string>
     <string name="shutter_frame_exp_chip">曝光 %1$s</string>
 
-    <!-- v0.7 USB-C 读卡器增量导图、离线 GPS 轨迹与选片标星工作流。 -->
-    <string name="hub_tile_sd">读卡器</string>
-    <string name="sd_import_button">USB-C SD 卡导入</string>
-    <string name="sd_import_scanning">正在扫描 SD 卡…</string>
-    <string name="sd_import_progress">SD %1$d/%2$d · %3$s</string>
-    <string name="sd_import_done">已导入 %1$d 个文件（跳过 %2$d 个）</string>
-    <string name="sd_import_done_geo">已导入 %1$d 个文件（补写 GPS %2$d 张）</string>
-    <string name="sd_import_nothing_new">没有新文件（已跳过 %1$d 个重复）</string>
-    <string name="sd_import_cancelled">已停止导入（完成 %1$d 个）</string>
-    <string name="sd_import_busy">正在从 SD 卡导入…</string>
 
     <string name="track_offline_switch">离线 GPS 轨迹</string>
     <string name="track_points_chip">%1$d 点</string>

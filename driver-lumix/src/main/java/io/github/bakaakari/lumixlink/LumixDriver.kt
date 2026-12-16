@@ -49,6 +49,6 @@ class LumixDriver(private val appContext: Context) : CameraDriver {
 
     override fun disconnectAll() {
         LumixHub.disconnectAll()
-        LumixBackgroundService.stop(appContext)
+        if (!LumixHub.prefs.offlineGpsTrack) LumixBackgroundService.stop(appContext)
     }
 }

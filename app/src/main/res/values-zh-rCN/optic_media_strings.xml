@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="optic_media_share_title">分享</string>
+    <string name="optic_media_share_original">原图</string>
+    <string name="optic_media_share_copy">分享副本</string>
+    <string name="optic_media_save_copy">另存副本</string>
+    <string name="optic_media_saving">保存中…</string>
+    <string name="optic_media_saved_copy">副本已存至 Pictures/OpticLink/Edits</string>
+    <string name="optic_media_save_failed">副本保存失败</string>
+    <string name="optic_media_edit">编辑</string>
+    <string name="optic_media_crop">裁剪</string>
+    <string name="optic_media_reset">还原</string>
+    <string name="optic_media_strength">强度</string>
+    <string name="optic_media_exposure">曝光</string>
+    <string name="optic_media_frame">边框</string>
+    <string name="optic_media_frame_none">无</string>
+    <string name="optic_media_frame_light">浅色</string>
+    <string name="optic_media_frame_dark">深色</string>
+    <string name="optic_media_play">播放</string>
+    <string name="optic_media_raw_note">RAW 原样保留与分享，请编辑同名 JPEG。</string>
+    <string name="optic_media_video_note">视频使用系统播放器播放。</string>
+    <string name="optic_media_original_note">编辑另存为新副本，原图不变。</string>
+    <string name="optic_media_raw_no_preview">此 RAW 暂无预览</string>
+    <string name="optic_media_preview_failed">无法预览</string>
+    <string name="optic_media_select_hint">长按多选</string>
+    <string name="optic_media_selected">已选 %1$d 张</string>
+    <string name="optic_media_share_n">分享 %1$d</string>
+    <string name="optic_media_load_more">加载更多</string>
+    <string name="optic_media_list_failed">读取相机存储卡失败</string>
+    <string name="optic_media_retry">重试</string>
+    <string name="optic_preview_offline">这张没有缓存预览 · 返回相册</string>
+    <string name="optic_preview_error">未能读取预览图</string>
+</resources>

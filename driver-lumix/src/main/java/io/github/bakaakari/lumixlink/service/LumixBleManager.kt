@@ -212,7 +212,7 @@ class LumixBleManager(context: Context, private val prefs: Prefs, private val lo
                     val ad = LumixBleProtocol.parseManufacturerPayload(mfr)
                     val cleanSerial = MultiCameraPolicy.normalizeSerial(ad?.serial)
                     val displayName = name?.trim()?.takeIf { it.isNotEmpty() } ?: "LUMIX"
-                    val key = MultiCameraPolicy.cameraKey(cleanSerial, null, displayName)
+                    val key = if (cleanSerial == null) "ble:${result.device.address}" else MultiCameraPolicy.cameraKey(cleanSerial, null, displayName)
                     val cam = NearbyCamera(
                         id = key,
                         name = displayName,
@@ -245,7 +245,7 @@ class LumixBleManager(context: Context, private val prefs: Prefs, private val lo
 
     // ---- Targeted / RPA-immune Scan --------------------------------------------------------
 
-    data class ScanHit(val device: BluetoothDevice, val name: String?, val advert: LumixBleProtocol.Advert?)
+    data class ScanHit(val device: BluetoothDevice, val name: String?, val advert: LumixBleProtocol.Advert?, val seenNanos: Long = 0L)
 
     /**
      * Matches by session service UUID, 0x003A manufacturer data, or widened LUMIX name,
@@ -262,6 +262,8 @@ class LumixBleManager(context: Context, private val prefs: Prefs, private val lo
         targetName: String? = null,
         useHardwareFilters: Boolean = false,
         silent: Boolean = false,
+        targetAddress: String? = null,
+        awakeOnly: Boolean = false,
     ): ScanHit {
         if (!hasPermissions()) throw IOException("缺少蓝牙权限")
         val bt = adapter ?: throw IOException("设备无蓝牙适配器")
@@ -304,8 +306,11 @@ class LumixBleManager(context: Context, private val prefs: Prefs, private val lo
                             val ad = LumixBleProtocol.parseManufacturerPayload(mfr)
                             val adSerial = MultiCameraPolicy.normalizeSerial(ad?.serial)
 
-                            if (wantSerial != null && adSerial != null && adSerial != wantSerial) {
-                                LumixHub.onNearbyCameraObserved(name, adSerial, ad?.state)
+                            if (awakeOnly && ad?.state != LumixBleProtocol.AdvertState.NORMAL) return
+                            if (targetAddress != null && !targetAddress.equals(result.device.address, true)) return
+                            if (wantSerial != null && adSerial == null) return
+                            if (wantSerial != null && adSerial != wantSerial) {
+                                if (!awakeOnly) LumixHub.onNearbyCameraObserved(name, adSerial, ad?.state)
                                 return
                             }
                             if (wantSerial == null && wantName != null && name != null &&
@@ -319,7 +324,7 @@ class LumixBleManager(context: Context, private val prefs: Prefs, private val lo
                             if (cont.isActive) {
                                 fallbackJob?.cancel()
                                 runCatching { scanner.stopScan(this) }
-                                cont.resume(ScanHit(result.device, name, ad))
+                                cont.resume(ScanHit(result.device, name, ad, result.timestampNanos))
                             }
                         }
 
@@ -370,6 +375,7 @@ class LumixBleManager(context: Context, private val prefs: Prefs, private val lo
 
     private val callback = object : BluetoothGattCallback() {
         override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
+            if (g !== gatt) return
             log("GATT state=$newState status=$status")
             if (newState == BluetoothProfile.STATE_CONNECTED) {
                 g.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH)
@@ -396,34 +402,36 @@ class LumixBleManager(context: Context, private val prefs: Prefs, private val lo
         }
 
         override fun onServicesDiscovered(g: BluetoothGatt, status: Int) {
+            if (g !== gatt) return
             log("GATT services=${g.services.size} status=$status")
             if (status == BluetoothGatt.GATT_SUCCESS) servicesReady?.complete(Unit)
             else servicesReady?.completeExceptionally(IOException("discovery failed $status"))
         }
 
         override fun onCharacteristicRead(g: BluetoothGatt, c: BluetoothGattCharacteristic, value: ByteArray, status: Int) =
-            finish(status, value)
+            if (g === gatt) finish(status, value) else Unit
 
         @Deprecated("Before Android 13")
         @Suppress("DEPRECATION")
         override fun onCharacteristicRead(g: BluetoothGatt, c: BluetoothGattCharacteristic, status: Int) =
-            finish(status, c.value ?: ByteArray(0))
+            if (g === gatt) finish(status, c.value ?: ByteArray(0)) else Unit
 
         override fun onCharacteristicWrite(g: BluetoothGatt, c: BluetoothGattCharacteristic, status: Int) =
-            finish(status, ByteArray(0))
+            if (g === gatt) finish(status, ByteArray(0)) else Unit
 
         override fun onDescriptorWrite(g: BluetoothGatt, d: BluetoothGattDescriptor, status: Int) =
-            finish(status, ByteArray(0))
+            if (g === gatt) finish(status, ByteArray(0)) else Unit
 
-        override fun onMtuChanged(g: BluetoothGatt, mtu: Int, status: Int) = finish(BluetoothGatt.GATT_SUCCESS, byteArrayOf())
+        override fun onMtuChanged(g: BluetoothGatt, mtu: Int, status: Int) =
+            if (g === gatt) finish(BluetoothGatt.GATT_SUCCESS, byteArrayOf()) else Unit
 
         override fun onCharacteristicChanged(g: BluetoothGatt, c: BluetoothGattCharacteristic, value: ByteArray) =
-            onNotify(c.uuid, value)
+            if (g === gatt) onNotify(c.uuid, value) else Unit
 
         @Deprecated("Before Android 13")
         @Suppress("DEPRECATION")
         override fun onCharacteristicChanged(g: BluetoothGatt, c: BluetoothGattCharacteristic) =
-            onNotify(c.uuid, c.value ?: ByteArray(0))
+            if (g === gatt) onNotify(c.uuid, c.value ?: ByteArray(0)) else Unit
     }
 
     private fun finish(status: Int, value: ByteArray) {
@@ -501,6 +509,8 @@ class LumixBleManager(context: Context, private val prefs: Prefs, private val lo
 
     // ---- Connect + handshake ---------------------------------------------------------------
 
+    class PowerOff : IllegalStateException("相机电源已关闭，请先打开机身开关 / Turn on the camera first")
+
     suspend fun connect(device: BluetoothDevice, silent: Boolean = false) {
         disconnect()
         if (!silent) setLink(BleLink.CONNECTING, "正在建立蓝牙 GATT 连接…")
@@ -564,16 +574,35 @@ class LumixBleManager(context: Context, private val prefs: Prefs, private val lo
      * Idempotent scan → connect → handshake, serialized so rapid button taps can never overwrite
      * an active `BleLink.READY` session with a timed-out second scan (verified on DC-TX3).
      */
+    suspend fun linkIfAwake(serial: String, allowed: () -> Boolean): Boolean = linkLock.withLock {
+        val target = MultiCameraPolicy.normalizeSerial(serial) ?: return@withLock false
+        if (!allowed() || isReady || isBusy) return@withLock false
+        val started = SystemClock.elapsedRealtimeNanos()
+        val hit = scan(timeoutMs = 6000, targetSerial = target, silent = true, awakeOnly = true)
+        val ad = hit.advert ?: return@withLock false
+        if (!ad.allowsAutoLink(target, started, hit.seenNanos, SystemClock.elapsedRealtimeNanos()) ||
+            !allowed() || isReady || isBusy) return@withLock false
+        try {
+            connect(hit.device, silent = true)
+            handshake(silent = true)
+            true
+        } catch (e: Exception) {
+            disconnect()
+            throw e
+        }
+    }
+
     suspend fun link(
         targetSerial: String? = null,
         targetName: String? = null,
         timeoutMs: Long = 16_000,
         useHardwareFilters: Boolean = false,
         silent: Boolean = false,
+        targetAddress: String? = null,
     ): WifiCredentials = linkLock.withLock {
         val cur = _status.value
         val existing = cachedCreds
-        if (existing != null && shouldReuseActiveLink(isReady, cur.serial, cur.deviceName, targetSerial, targetName)) {
+        if (targetAddress == null && existing != null && shouldReuseActiveLink(isReady, cur.serial, cur.deviceName, targetSerial, targetName)) {
             log("BLE already ready (${cur.deviceName ?: existing.ssid}), reusing active GATT")
             return@withLock existing
         }
@@ -581,11 +610,23 @@ class LumixBleManager(context: Context, private val prefs: Prefs, private val lo
             timeoutMs = timeoutMs,
             targetSerial = targetSerial,
             targetName = targetName,
+            targetAddress = targetAddress,
             useHardwareFilters = useHardwareFilters,
             silent = silent,
         )
-        connect(hit.device, silent = silent)
-        handshake(silent = silent)
+        if (hit.advert?.state?.reportsPowerOff == true) {
+            val error = PowerOff()
+            setLink(BleLink.ERROR, error.message)
+            throw error
+        }
+        try {
+            connect(hit.device, silent = silent)
+            handshake(silent = silent)
+        } catch (e: Exception) {
+            disconnect()
+            if (e !is kotlinx.coroutines.CancellationException) setLink(BleLink.ERROR, e.message)
+            throw e
+        }
     }
 
     /**
@@ -828,7 +869,7 @@ class LumixBleManager(context: Context, private val prefs: Prefs, private val lo
             if (!isReady) return false
             val wantSerial = MultiCameraPolicy.normalizeSerial(targetSerial)
             val curSerial = MultiCameraPolicy.normalizeSerial(currentSerial)
-            if (wantSerial != null && curSerial != null && wantSerial != curSerial) return false
+            if (wantSerial != null && wantSerial != curSerial) return false
             val wantName = targetName?.trim()?.takeIf { it.isNotEmpty() }
             val curName = currentName?.trim()?.takeIf { it.isNotEmpty() }
             if (wantSerial == null && wantName != null && curName != null &&

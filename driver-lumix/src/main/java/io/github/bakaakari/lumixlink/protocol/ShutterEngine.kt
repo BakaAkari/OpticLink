@@ -234,30 +234,39 @@ object NdFilterMath {
     data class BaseSpeed(val label: String, val seconds: Double)
     data class NdStop(val label: String, val stops: Int)
 
-    val BASE_SPEEDS = listOf(
-        BaseSpeed("1/500s", 1.0 / 500),
-        BaseSpeed("1/250s", 1.0 / 250),
-        BaseSpeed("1/125s", 1.0 / 125),
-        BaseSpeed("1/60s", 1.0 / 60),
-        BaseSpeed("1/30s", 1.0 / 30),
-        BaseSpeed("1/15s", 1.0 / 15),
-        BaseSpeed("1/8s", 1.0 / 8),
-        BaseSpeed("1/4s", 1.0 / 4),
-        BaseSpeed("1/2s", 1.0 / 2),
-        BaseSpeed("1s", 1.0),
-        BaseSpeed("2s", 2.0),
-        BaseSpeed("4s", 4.0),
-    )
+    val BASE_SPEEDS = listOf(8000,6400,5000,4000,3200,2500,2000,1600,1250,1000,800,640,500,
+        400,320,250,200,160,125,100,80,60,50,40,30,25,20,15,13,10,8,6,5,4,3,2.5,2)
+        .map { BaseSpeed("1/$it", 1.0 / it.toDouble()) } +
+        listOf(0.6,0.8,1,1.3,1.6,2,2.5,3.2,4,5,6,8,10,13,15,20,25,30,40,50,60)
+            .map { BaseSpeed("${it}s", it.toDouble()) }
 
     val ND_STOPS = listOf(
-        NdStop("ND8", 3),
-        NdStop("ND16", 4),
-        NdStop("ND64", 6),
-        NdStop("ND1000", 10),
-        NdStop("ND4000", 12),
+        NdStop("ND8", 3), NdStop("ND64", 6), NdStop("ND1000", 10), NdStop("ND32000", 15),
+        NdStop("ND2", 1), NdStop("ND4", 2), NdStop("ND16", 4), NdStop("ND32", 5),
+        NdStop("ND128", 7), NdStop("ND256", 8), NdStop("ND512", 9), NdStop("ND2000", 11),
+        NdStop("ND4000", 12), NdStop("ND8000", 13), NdStop("ND16000", 14),
     )
 
     fun exposureSeconds(baseSeconds: Double, stops: Int): Double = baseSeconds * 2.0.pow(stops)
+
+    data class Exposure(val aperture: Double, val iso: Int) : java.io.Serializable
+
+    /** Meter without ND. Missing light or incomplete changes must never imply a usable time. */
+    fun equivalentSeconds(
+        metered: Double?, stops: Int?, before: Exposure? = null, after: Exposure? = null,
+    ): Double? {
+        if (metered == null || !metered.isFinite() || metered <= 0 || stops == null || stops !in 1..20) return null
+        val base = exposureSeconds(metered, stops)
+        if (before == null && after == null) return base.takeIf { it.isFinite() }
+        if (before == null || after == null || before.iso <= 0 || after.iso <= 0 ||
+            before.aperture <= 0 || after.aperture <= 0) return null
+        return (base * (after.aperture / before.aperture).pow(2) * before.iso / after.iso)
+            .takeIf { it.isFinite() && it > 0 }
+    }
+
+    // Check the unrounded value so an out-of-range result never becomes a valid preset.
+    fun timedSeconds(seconds: Double, maxSeconds: Int): Int? =
+        if (seconds in 1.0..maxSeconds.toDouble()) seconds.roundToInt() else null
 
     fun bulbSeconds(baseSeconds: Double, stops: Int): Int =
         exposureSeconds(baseSeconds, stops).roundToInt().coerceIn(1, ShutterEngine.MAX_EXPOSURE_SEC)

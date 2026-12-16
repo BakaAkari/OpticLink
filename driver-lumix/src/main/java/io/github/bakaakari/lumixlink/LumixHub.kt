@@ -19,7 +19,6 @@ import io.github.bakaakari.lumixlink.service.CameraWifiConnector
 import io.github.bakaakari.lumixlink.service.GpsTrackStore
 import io.github.bakaakari.lumixlink.service.LumixBleManager
 import io.github.bakaakari.lumixlink.service.PreferredWifiBand
-import io.github.bakaakari.lumixlink.service.SdCardImporter
 import io.github.bakaakari.lumixlink.service.WakeWifiResult
 import io.github.bakaakari.lumixlink.service.WifiCredentials
 import kotlinx.coroutines.CancellationException
@@ -57,7 +56,6 @@ data class WifiStatus(
 /** Process-wide owner of multi-camera profiles, decoupled BLE & Wi-Fi tracks, culling & GPS track. */
 @SuppressLint("StaticFieldLeak")
 object LumixHub {
-    private const val PREWARM_COOLDOWN_MS = 12_000L
     private const val SOFTAP_BOOT_GRACE_FAST_MS = 3_600L
     private const val SOFTAP_BOOT_GRACE_FIRST_MS = 5_000L
 
@@ -98,11 +96,8 @@ object LumixHub {
     private val connectLock = Mutex()
     private var connectJob: Job? = null
     private var bleJob: Job? = null
-    private var prewarmJob: Job? = null
     private var wifiHintJob: Job? = null
     private var lastAutoSwitchMs = 0L
-    @Volatile private var lastPrewarmElapsedMs = 0L
-    @Volatile private var activeImporter: SdCardImporter? = null
 
     val activeCamera: CameraProfile?
         get() {
@@ -115,6 +110,8 @@ object LumixHub {
         if (::appContext.isInitialized) return
         appContext = context.applicationContext
         prefs = Prefs(appContext)
+        prefs.backgroundSync = false
+        prefs.autoSwitchCamera = false
         gpsTrack = GpsTrackStore(appContext)
         ble = LumixBleManager(appContext, prefs, log::add)
         downloads = BatchDownloader(appContext, log::add).also { it.syncPersisted(prefs.downloadedIds) }
@@ -133,8 +130,6 @@ object LumixHub {
     fun selectCamera(cameraId: String) {
         if (_cameras.value.none { it.id == cameraId }) return
         if (_activeCameraId.value == cameraId) return
-        prewarmJob?.cancel()
-        prewarmJob = null
         _activeCameraId.value = cameraId
         prefs.activeCameraId = cameraId
         _cameras.value = MultiCameraPolicy.sortForSwitcher(_cameras.value, cameraId)
@@ -227,7 +222,7 @@ object LumixHub {
             pairedCameraIds = pairedIds,
             bleActiveOrBusy = ble.isReady || ble.isBusy,
             wifiActiveOrBusy = _wifi.value.link in setOf(WifiLink.JOINING, WifiLink.PAIRING, WifiLink.CONNECTED),
-            transferActive = downloads.isActive || activeImporter != null,
+            transferActive = downloads.isActive,
             shutterActive = shutterRunning,
             lastSwitchMs = lastAutoSwitchMs,
             nowMs = now,
@@ -259,17 +254,8 @@ object LumixHub {
 
     // ---- Transfer Cancel & Cache Housekeeping ----------------------------------------------
 
-    fun registerActiveImporter(importer: SdCardImporter) {
-        activeImporter = importer
-    }
-
-    fun unregisterActiveImporter(importer: SdCardImporter) {
-        if (activeImporter === importer) activeImporter = null
-    }
-
     fun cancelActiveTransfer() {
         downloads.cancel()
-        activeImporter?.cancel()
     }
 
     fun cacheSizeBytes(): Long {
@@ -279,6 +265,7 @@ object LumixHub {
     }
 
     fun clearCaches() {
+        io.github.bakaakari.lumixlink.ui.ThumbLoader.clearMemory()
         runCatching {
             appContext.cacheDir.listFiles()?.forEach { child ->
                 child.deleteRecursively()
@@ -310,40 +297,6 @@ object LumixHub {
         }
     }
 
-    /**
-     * Quietly pre-connects BLE when the Hub enters the foreground and a paired camera is saved,
-     * so tapping "Wi-Fi 联机" immediately wakes the camera's SoftAP with zero BLE wait.
-     * Never surfaces an error banner if the camera is powered off.
-     */
-    fun prewarmBleIfPaired() {
-        if (!::appContext.isInitialized) return
-        if (ble.isReady || ble.isBusy || ble.isSilentScanning) return
-        if (_wifi.value.link in setOf(WifiLink.JOINING, WifiLink.PAIRING, WifiLink.CONNECTED)) return
-        if (!ble.isBluetoothReady()) return
-        val cam = activeCamera ?: return
-        if (!cam.paired || cam.serial.isNullOrBlank()) return
-        val now = SystemClock.elapsedRealtime()
-        if (lastPrewarmElapsedMs > 0L && (now - lastPrewarmElapsedMs) < PREWARM_COOLDOWN_MS) return
-        if (prewarmJob?.isActive == true) return
-        lastPrewarmElapsedMs = now
-        prewarmJob = scope.launch {
-            runCatching {
-                ble.link(
-                    targetSerial = cam.serial,
-                    timeoutMs = 8_000,
-                    useHardwareFilters = false,
-                    silent = true,
-                )
-            }.onSuccess { creds ->
-                log.add("BLE pre-warmed (${creds.deviceName ?: creds.ssid})")
-            }.onFailure { err ->
-                if (err !is CancellationException) {
-                    log.add("BLE pre-warm skipped: ${err.message}")
-                }
-            }
-        }
-    }
-
     fun clearWifiError() {
         if (_wifi.value.link == WifiLink.ERROR) {
             _wifi.update { it.copy(link = WifiLink.OFF, detail = null, step = null) }
@@ -355,8 +308,6 @@ object LumixHub {
         connectJob = null
         bleJob?.cancel()
         bleJob = null
-        prewarmJob?.cancel()
-        prewarmJob = null
         ble.pauseBackgroundWrites = false
         if (_wifi.value.link in setOf(WifiLink.JOINING, WifiLink.PAIRING)) {
             closeSession()
@@ -481,7 +432,7 @@ object LumixHub {
      * 3. Saved camera SSID → join SoftAP directly (works when camera Wi-Fi is already on via Fn4).
      * 4. No saved camera yet → open QR / Manual Wi-Fi entry.
      */
-    fun connectWifi(onNeedManualOrQr: () -> Unit) = launchConnect {
+    fun connectWifi(onNeedManualOrQr: () -> Unit, requireReady: Boolean = false) = launchConnect {
         val connectStartMs = SystemClock.elapsedRealtime()
         closeSession()
         val host = activeCamera?.host?.ifBlank { Prefs.DEFAULT_HOST } ?: prefs.lastHost.ifBlank { Prefs.DEFAULT_HOST }
@@ -515,17 +466,19 @@ object LumixHub {
         }
 
         // Step 2: Zero-touch BLE SoftAP wake (reuse pre-warmed BLE, join in-progress GATT, or fast-scan)
-        if (ble.isSilentScanning && !ble.isConnectingOrHandshaking) {
-            prewarmJob?.cancel()
-            prewarmJob = null
-        }
         val cam = activeCamera
         var bleCreds = ble.currentCredentials
+        if (requireReady && (!ble.isReady || bleCreds == null || ble.isInPairingMode)) {
+            throw IllegalStateException("蓝牙连接已断开，请检查机身后重试")
+        }
         if ((!ble.isReady || bleCreds == null) && cam != null && cam.paired && cam.serial != null && ble.isBluetoothReady()) {
             setWifi(WifiLink.JOINING, cam.ssid, step = "正在通过蓝牙唤醒相机 Wi-Fi（无需操作相机）…")
             bleCreds = runCatching {
                 ble.link(targetSerial = cam.serial, timeoutMs = 9_000, useHardwareFilters = false)
-            }.getOrNull()
+            }.getOrElse {
+                if (it is CancellationException || it is LumixBleManager.PowerOff) throw it
+                null
+            }
             if (bleCreds == null) {
                 log.add("Opportunistic BLE wake scan missed (camera may already be in Wi-Fi menu); trying direct SoftAP")
                 ble.clearError()
@@ -749,6 +702,16 @@ object LumixHub {
      *   Panasonic's mandatory 2-stage SoftAP + `req_acc` registration so the camera shows "配对完成"
      *   and permanently registers the phone (breaking the Remote Wakeup deadlock).
      */
+    /** A picker selection is not complete until the selected body has finished registration. */
+    suspend fun connectSelected(serial: String?, name: String, address: String?, newDevice: Boolean): Boolean {
+        val creds = ble.link(targetSerial = serial, targetName = name, targetAddress = address)
+        if (newDevice && ble.isInPairingMode) {
+            completeBlePairingOverWifi(creds)
+            connectJob?.join()
+        }
+        return ble.isReady && !ble.isInPairingMode && activeCamera?.paired == true
+    }
+
     fun bleOnly(
         targetSerial: String? = activeCamera?.serial,
         targetName: String? = null,
@@ -759,35 +722,17 @@ object LumixHub {
         }
         val st = ble.status.value
         if (LumixBleManager.shouldReuseActiveLink(ble.isReady, st.serial, st.deviceName, targetSerial, targetName)) {
-            val creds = ble.currentCredentials
-            if (ble.isInPairingMode && creds != null && _wifi.value.link !in setOf(WifiLink.JOINING, WifiLink.PAIRING, WifiLink.CONNECTED)) {
-                log.add("BLE ready in PAIRING mode; completing Wi-Fi registration leg")
-                completeBlePairingOverWifi(creds)
-                return
-            }
             log.add("BLE already connected (${st.deviceName ?: st.serial}), keeping active link")
             return
-        }
-        if (ble.isSilentScanning && !ble.isConnectingOrHandshaking) {
-            prewarmJob?.cancel()
-            prewarmJob = null
         }
         bleJob?.cancel()
         bleJob = scope.launch {
             runCatching { ble.link(targetSerial = targetSerial, targetName = targetName) }
-                .onSuccess { creds ->
-                    if (ble.isInPairingMode) {
-                        log.add("Camera advertised PAIRING (0x03); auto-completing Wi-Fi registration leg")
-                        completeBlePairingOverWifi(creds)
-                    }
-                }
                 .onFailure { if (it !is CancellationException) log.add("BLE link failed: ${it.message}") }
         }
     }
 
     fun disconnectBleOnly() {
-        prewarmJob?.cancel()
-        prewarmJob = null
         bleJob?.cancel()
         bleJob = null
         ble.disconnect()
@@ -1010,10 +955,9 @@ object LumixHub {
     }
 
     fun disconnectAll() = scope.launch {
+        downloads.cancel()
         connectJob?.cancel()
         bleJob?.cancel()
-        prewarmJob?.cancel()
-        prewarmJob = null
         ble.pauseBackgroundWrites = false
         connectLock.withLock {
             closeSession()

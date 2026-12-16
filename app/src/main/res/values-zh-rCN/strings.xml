@@ -2,14 +2,12 @@
 <resources>
     <!-- Tabs -->
     <string name="optic_tab_hub">机身</string>
-    <string name="optic_tab_reader">读卡</string>
     <string name="optic_tab_gallery">相册</string>
     <string name="optic_tab_live">取景</string>
     <string name="optic_tab_shutter">快门</string>
     <string name="optic_tab_settings">工作台</string>
 
     <!-- Brands -->
-    <string name="optic_brand_usb">USB-C 读卡</string>
 
     <!-- Status Pills -->
     <string name="optic_state_offline">待机</string>
@@ -17,7 +15,6 @@
     <string name="optic_state_wifi">Wi-Fi</string>
     <string name="optic_state_connecting">连接中</string>
     <string name="optic_state_error">重试</string>
-    <string name="optic_state_usb_ready">读卡器就绪</string>
 
     <!-- Hub Actions -->
     <string name="optic_action_connect_wifi">Wi-Fi 联机</string>
@@ -28,7 +25,6 @@
     <string name="optic_action_ble_connecting">蓝牙中…</string>
     <string name="optic_action_ble_disconnect">断开蓝牙</string>
     <string name="optic_action_pair_new">配对</string>
-    <string name="optic_action_import_sd">SD 导入</string>
     <string name="optic_action_open_gallery">相册</string>
     <string name="optic_action_live_view">实时取景</string>
     <string name="optic_action_manual_wifi">手动 Wi-Fi</string>
@@ -54,8 +50,6 @@
     <string name="optic_lumix_garage_ble_hint">松下蓝牙需在 App 内直连（勿在手机系统蓝牙配对）；Wi-Fi 与蓝牙菜单互斥，不可同时搜索</string>
 
     <!-- Gallery -->
-    <string name="optic_gallery_camera">相机卡</string>
-    <string name="optic_gallery_local">本地库</string>
     <string name="optic_gallery_all">全部</string>
     <string name="optic_gallery_picked">标星</string>
     <string name="optic_gallery_photo">照片</string>
@@ -91,7 +85,13 @@
     <string name="optic_shutter_need_link">需先蓝牙或 Wi-Fi 联机</string>
     <string name="optic_shutter_nd_base">无滤镜</string>
     <string name="optic_shutter_nd_stops">ND 档位</string>
-    <string name="optic_shutter_nd_apply">设为 B 门</string>
+    <string name="optic_tx3_setup">机身已设 M 档 · 快门 T（最长约 120 秒）</string>
+    <string name="optic_fuji_setup">机身已设 M 档 · BULB · 机械快门</string>
+    <string name="optic_other_setup">已按机身说明设置蓝牙长曝</string>
+    <string name="optic_timer_ended">计时结束 · 请核对照片</string>
+    <string name="optic_timed_release">蓝牙快门计时</string>
+    <string name="optic_timer_range">可计时 1 至 %1$d 秒</string>
+    <string name="optic_set_body">请先在机身设置并勾选</string>
 
     <!-- Studio / Settings Pages -->
     <string name="optic_set_page_devices">设备</string>
@@ -127,10 +127,6 @@
     <string name="optic_share_preparing">生成中…</string>
     <string name="optic_share_failed">分享失败</string>
 
-    <!-- SD Reader -->
-    <string name="optic_sd_select_folder">选择 DCIM / SD 卡</string>
-    <string name="optic_sd_scanning">扫描存储卡…</string>
-    <string name="optic_sd_done">导入 %1$d · 跳过 %2$d</string>
 
     <!-- Bluetooth & Lumix Link Feedback -->
     <string name="optic_bt_permission_required">需要蓝牙权限才能扫描和连接相机</string>
@@ -149,4 +145,14 @@
     <string name="optic_qr_camera_permission">需要相机权限才能扫描二维码</string>
     <string name="optic_qr_connecting">已识别 %1$s，正在连接…</string>
     <string name="optic_qr_unrecognized">未识别到 Wi-Fi 二维码：%1$s</string>
+    <string name="optic_nd_edit">重算</string>
+    <string name="optic_gallery_choose_camera">选择相机后浏览机身照片和视频</string>
+    <string name="optic_gallery_select">选择相机</string>
+    <string name="optic_edit_imports">编辑已导入照片</string>
+    <string name="optic_gallery_no_match">没有符合筛选条件的影像</string>
+    <string name="optic_no_imports">还没有从相机导入的照片</string>
+    <string name="optic_viewer_details">照片详情与更多操作</string>
+    <string name="optic_viewer_save_raw">保存 RAW</string>
+    <string name="optic_viewer_unpick">取消标星</string>
+    <string name="optic_viewer_unreject">取消淘汰</string>
 </resources>

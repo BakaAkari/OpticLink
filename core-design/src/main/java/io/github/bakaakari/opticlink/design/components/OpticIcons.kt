@@ -10,7 +10,7 @@ import androidx.compose.ui.unit.dp
 
 /**
  * Unified zero-bloat optical vector iconography for Optic Link (24dp viewport, 1.85dp stroke).
- * Covers Fujifilm, Panasonic Lumix, USB-C SD Card, GPS, Culling, QR, and Studio controls.
+ * Covers Fujifilm, Panasonic Lumix, GPS, Culling, QR, and Studio controls.
  */
 object OpticIcons {
     private val stroke = SolidColor(Color.White)
@@ -162,22 +162,6 @@ object OpticIcons {
             }
             path(fill = stroke) {
                 moveTo(12f, 18.8f); arcToRelative(1.2f, 1.2f, 0f, true, true, 0f, 0.01f); close()
-            }
-        }
-    }
-
-    val SdCard: ImageVector by lazy {
-        icon("SdCard") {
-            path(stroke = stroke, strokeLineWidth = 1.85f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round) {
-                moveTo(9f, 3f); horizontalLineTo(18f); arcToRelative(2f, 2f, 0f, false, true, 2f, 2f)
-                verticalLineTo(19f); arcToRelative(2f, 2f, 0f, false, true, -2f, 2f)
-                horizontalLineTo(6f); arcToRelative(2f, 2f, 0f, false, true, -2f, -2f)
-                verticalLineTo(8.5f); lineTo(9f, 3f); close()
-            }
-            path(stroke = stroke, strokeLineWidth = 1.85f, strokeLineCap = StrokeCap.Round) {
-                moveTo(11f, 7f); verticalLineTo(10f)
-                moveTo(14f, 7f); verticalLineTo(10f)
-                moveTo(17f, 7f); verticalLineTo(10f)
             }
         }
     }

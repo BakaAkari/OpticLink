@@ -6,6 +6,9 @@ import io.github.bakaakari.lumixlink.protocol.ShutterEngine.FinishReason
 import io.github.bakaakari.lumixlink.protocol.ShutterEngine.Mode
 import io.github.bakaakari.lumixlink.protocol.ShutterEngine.Plan
 import io.github.bakaakari.lumixlink.protocol.ShutterEngine.State
+import io.github.bakaakari.lumixlink.protocol.ShutterIo
+import io.github.bakaakari.lumixlink.protocol.ShutterPressSequencer
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -38,6 +41,37 @@ class ShutterEngineTest {
             }
             nowMs = target
         }
+    }
+
+    @Test
+    fun normalTapAfterEachSequenceUsesTheSameQueue() = runBlocking {
+        val clock = FakeClock()
+        val events = mutableListOf<Boolean>()
+        val queue = ShutterPressSequencer(this, object : ShutterIo {
+            override suspend fun down(): Boolean { events += true; return true }
+            override suspend fun up() { events += false }
+        }, minHoldMs = 0)
+        val driver = ShutterEngine.Driver(clock, shutter = { if (it) queue.press() else queue.release() })
+        val plans = listOf(
+            Plan(Mode.BULB, exposureSec = 4),
+            Plan(Mode.INTERVAL, intervalSec = 2, shotCount = 2),
+            Plan(Mode.BULB, exposureSec = NdFilterMath.bulbSeconds(1.0 / 250, 10)),
+            Plan(Mode.SELF_TIMER, delaySec = 2),
+        )
+        try {
+            for (plan in plans) {
+                driver.start(plan)
+                clock.advanceBy(plan.estimatedTotalMs()!!)
+                assertFalse(driver.running)
+                queue.press()
+                queue.release()
+            }
+        } finally {
+            queue.close()
+        }
+        queue.worker.join()
+        assertEquals(List(9) { listOf(true, false) }.flatten(), events)
+        assertFalse(queue.isDown)
     }
 
     @Test
@@ -93,6 +127,37 @@ class ShutterEngineTest {
         val finished = driver.state as State.Finished
         assertEquals(2, finished.shotsCompleted)
         assertEquals(FinishReason.COMPLETED, finished.reason)
+    }
+
+    @Test
+    fun ndUsesTheMeteredLightAndOnlyChangesRequestedParameters() {
+        val source = NdFilterMath.Exposure(4.0, 400)
+        val speed = 1.0 / 250
+        assertEquals(4.096, NdFilterMath.equivalentSeconds(speed, 10)!!, 0.00001)
+        assertEquals(4.096, NdFilterMath.equivalentSeconds(speed, 10, source, source)!!, 0.00001)
+        assertEquals(16.384, NdFilterMath.equivalentSeconds(speed, 10, source, NdFilterMath.Exposure(8.0, 400))!!, 0.00001)
+        assertEquals(2.048, NdFilterMath.equivalentSeconds(speed, 10, source, NdFilterMath.Exposure(4.0, 800))!!, 0.00001)
+        assertEquals(65.536, NdFilterMath.equivalentSeconds(speed, 10, source, NdFilterMath.Exposure(8.0, 100))!!, 0.00001)
+    }
+
+    @Test
+    fun incompleteNdInputNeverArmsTimer() {
+        val source = NdFilterMath.Exposure(4.0, 400)
+        assertEquals(null, NdFilterMath.equivalentSeconds(null, 10, source, source))
+        assertEquals(null, NdFilterMath.equivalentSeconds(0.01, null))
+        assertEquals(null, NdFilterMath.equivalentSeconds(0.01, 6, source, null))
+        assertEquals(null, NdFilterMath.equivalentSeconds(0.01, 6, source, source.copy(iso = 0)))
+        assertEquals(null, NdFilterMath.equivalentSeconds(Double.NaN, 6))
+    }
+
+    @Test
+    fun timedExposureRejectsOutOfRangeInsteadOfClipping() {
+        assertEquals(null, NdFilterMath.timedSeconds(0.99, 120))
+        assertEquals(4, NdFilterMath.timedSeconds(NdFilterMath.exposureSeconds(1.0 / 250, 10), 120))
+        assertEquals(120, NdFilterMath.timedSeconds(120.0, 120))
+        assertEquals(null, NdFilterMath.timedSeconds(120.01, 120))
+        assertEquals(256, NdFilterMath.timedSeconds(256.0, 3600))
+        assertEquals(null, NdFilterMath.timedSeconds(32768.0, 3600))
     }
 
     @Test

@@ -28,7 +28,6 @@ class CameraTransferService : Service() {
         if (intent?.action == ACTION_STOP) {
             Diagnostics.note("Transfer stopped from notification")
             when {
-                SdCardImporter.isRunning -> SdCardImporter.cancel()
                 CameraPhotos.downloading -> CameraPhotos.stopImport()
                 else -> CameraPhotos.cancelActiveFetch()
             }

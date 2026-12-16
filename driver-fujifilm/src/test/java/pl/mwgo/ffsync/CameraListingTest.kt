@@ -181,7 +181,7 @@ class CameraListingTest {
     @Test
     fun deduplicateAcrossSlotsKeepsPreferredSlotInBackupMode() {
         val slot1Copy = info(2, "DSCF4023.JPG").copy(slot = 1, captureDate = "20261215T120000")
-        val slot2Copy = info(99, "dscf4023.jpg").copy(slot = 2, captureDate = "20261215T120000")
+        val slot2Copy = info(99, "dscf4023.jpg").copy(slot = 2, captureDate = "20261215T120000", size = slot1Copy.size)
         val slot2Only = info(100, "DSCF4024.JPG").copy(slot = 2, captureDate = "20261215T120100")
         val noDate1 = info(5, "UNKNOWN.JPG").copy(slot = 1, captureDate = "")
         val noDate2 = info(5, "UNKNOWN.JPG").copy(slot = 2, captureDate = "")
@@ -191,6 +191,17 @@ class CameraListingTest {
             preferredSlot = 2,
         )
         assertEquals(listOf(slot2Copy, slot2Only, noDate2, noDate1), deduped)
+    }
+
+    @Test
+    fun deduplicateAcrossSlotsKeepsSameSecondSameNameOfDifferentSizeOnBothCards() {
+        val card1 = info(7, "DSCF0007.JPG").copy(slot = 1, captureDate = "20261215T120000", size = 5_000)
+        val card2 = info(7, "DSCF0007.JPG").copy(slot = 2, captureDate = "20261215T120000", size = 6_000)
+        val sameCardTwin = card1.copy(handle = 70, size = 7_000)
+        val deduped = CameraListing.deduplicateAcrossSlots(listOf(card1, card2, sameCardTwin), preferredSlot = 1)
+        assertEquals(listOf(card1, card2), deduped)
+        val keys = deduped.map { FujiPhotoKey.of("AA:BB", it.captureDate, it.filename, it.slot) }
+        assertEquals(keys.size, keys.toSet().size)
     }
 
     @Test

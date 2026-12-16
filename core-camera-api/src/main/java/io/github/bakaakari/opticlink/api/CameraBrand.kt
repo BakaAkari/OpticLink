@@ -22,7 +22,6 @@ enum class CameraBrand(
             CameraCapability.REMOTE_SHUTTER_BLE,
             CameraCapability.CAMERA_GPS_PUSH,
             CameraCapability.OFFLINE_GPS_TRACK,
-            CameraCapability.USB_SD_IMPORT,
         ),
     ),
     LUMIX(
@@ -38,17 +37,7 @@ enum class CameraBrand(
             CameraCapability.REMOTE_SHUTTER_BLE,
             CameraCapability.CAMERA_GPS_PUSH,
             CameraCapability.OFFLINE_GPS_TRACK,
-            CameraCapability.USB_SD_IMPORT,
             CameraCapability.CAMERA_POWER_OFF,
-        ),
-    ),
-    USB_CARD(
-        id = "usb_card",
-        shortCode = "USB-C",
-        displayName = "USB-C SD",
-        capabilities = setOf(
-            CameraCapability.USB_SD_IMPORT,
-            CameraCapability.OFFLINE_GPS_TRACK,
         ),
     ),
     ;
@@ -56,8 +45,8 @@ enum class CameraBrand(
     fun supports(capability: CameraCapability): Boolean = capability in capabilities
 
     companion object {
-        fun fromId(id: String?): CameraBrand =
-            entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: FUJIFILM
+        fun fromId(id: String?): CameraBrand? =
+            entries.firstOrNull { it.id.equals(id, ignoreCase = true) }
     }
 }
 
@@ -73,7 +62,6 @@ enum class CameraCapability {
     REMOTE_SHUTTER_BLE,
     CAMERA_GPS_PUSH,
     OFFLINE_GPS_TRACK,
-    USB_SD_IMPORT,
     CAMERA_POWER_OFF,
 }
 

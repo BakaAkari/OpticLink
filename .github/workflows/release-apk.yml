@@ -1,0 +1,94 @@
+name: Release Android APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Install Android SDK components
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;35.0.0"
+      - name: Test and build unsigned APK
+        run: ./gradlew --no-daemon --console=plain testDebugUnitTest :app:assembleRelease
+      - uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-apk
+          path: app/build/outputs/apk/release/app-release-unsigned.apk
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
+          compression-level: 0
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: unsigned-apk
+      - name: Prepare Android signing tools
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;35.0.0"
+          echo "$ANDROID_HOME/build-tools/35.0.0" >> "$GITHUB_PATH"
+      - name: Sign and verify OpticLink APK
+        shell: bash
+        env:
+          STORE_BASE64: ${{ secrets.OPTIC_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.OPTIC_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.OPTIC_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.OPTIC_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          : "${STORE_BASE64:?Missing OPTIC_KEYSTORE_BASE64}"
+          : "${STORE_PASSWORD:?Missing OPTIC_STORE_PASSWORD}"
+          : "${KEY_ALIAS:?Missing OPTIC_KEY_ALIAS}"
+          export KEY_PASSWORD="${KEY_PASSWORD:-$STORE_PASSWORD}"
+          store=$(mktemp "$RUNNER_TEMP/optic.XXXXXXXX")
+          trap 'rm -f "$store"' EXIT
+          printf '%s' "$STORE_BASE64" | base64 --decode > "$store"
+          unset STORE_BASE64
+          input=app-release-unsigned.apk
+          package=$(aapt dump badging "$input" | sed -n '1p')
+          [[ "$package" == "package: name='io.github.bakaakari.opticlink' "* ]]
+          version=$(sed -n "s/.*versionName='\([^']*\)'.*/\1/p" <<< "$package")
+          [[ "$version" =~ ^[0-9][0-9A-Za-z._-]*$ ]]
+          tag="v$version-r$GITHUB_RUN_NUMBER"
+          apk="OpticLink-$tag.apk"
+          apksigner sign --ks "$store" --ks-key-alias "$KEY_ALIAS" \
+            --ks-pass env:STORE_PASSWORD --key-pass env:KEY_PASSWORD --out "$apk" "$input"
+          certs=$(apksigner verify --print-certs "$apk")
+          fingerprint=$(sed -n 's/^Signer #[0-9]* certificate SHA-256 digest: //p' <<< "$certs")
+          [[ "$fingerprint" == 5891e4f613b82d6061e78ef67a1e526e8ba8d2b7e8c32a5a7b0e2a966bae85a1 ]] || {
+            echo "::error::Unexpected OpticLink signing certificate"
+            exit 1
+          }
+          sha256sum "$apk" > "$apk.sha256"
+          echo "TAG=$tag" >> "$GITHUB_ENV"
+          echo "APK=$apk" >> "$GITHUB_ENV"
+      - name: Publish signed APK and SHA-256 checksum
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          gh release create "$TAG" "$APK" "$APK.sha256" \
+            --target "$GITHUB_SHA" --title "OpticLink $TAG" --generate-notes

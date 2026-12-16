@@ -52,11 +52,18 @@ class LumixDownloader(
                 throw IOException("HTTP $code for $url")
             }
             val newValidator = conn.getHeaderField("ETag") ?: conn.getHeaderField("Last-Modified")
-            if (newValidator != null) validatorFile.writeText(newValidator) else validatorFile.delete()
+            val rangeTotal = if (code == HttpURLConnection.HTTP_PARTIAL) {
+                val range = validatedRange(conn.getHeaderField("Content-Range"), existing)
+                if (!append || range == null || (newValidator != null && newValidator != validator)) {
+                    validatorFile.delete()
+                    throw IOException("Inconsistent resume response")
+                }
+                range
+            } else null
 
             val start = if (append) existing else 0L
             val length = conn.contentLengthLong
-            val total = if (length >= 0) start + length else -1L
+            val total = rangeTotal ?: if (length >= 0) start + length else -1L
             if (append) log("Resume $url from $start") else if (existing > 0) log("Restart $url (validator changed)")
 
             val t0 = System.nanoTime()
@@ -64,6 +71,8 @@ class LumixDownloader(
             var lastReport = 0L
             conn.inputStream.use { input ->
                 FileOutputStream(part, append).use { out ->
+                    // Change the validator only after truncating a stale partial.
+                    if (newValidator != null) validatorFile.writeText(newValidator) else validatorFile.delete()
                     val buf = ByteArray(bufferSize)
                     while (true) {
                         if (isCancelled()) throw CancellationException("cancelled")
@@ -79,7 +88,7 @@ class LumixDownloader(
                     }
                 }
             }
-            if (total >= 0 && got != total) throw IOException("Short read $got/$total")
+            if (got == 0L || total >= 0 && got != total) throw IOException("Short read $got/$total")
             onProgress(DownloadProgress(got, if (total >= 0) total else got, speed(got - start, System.nanoTime() - t0)))
             if (dest.exists()) dest.delete()
             if (!part.renameTo(dest)) throw IOException("Cannot rename ${part.name}")
@@ -92,4 +101,12 @@ class LumixDownloader(
 
     private fun speed(bytes: Long, nanos: Long): Double =
         if (nanos <= 0) 0.0 else bytes / 1_048_576.0 / (nanos / 1e9)
+}
+
+internal fun validatedRange(header: String?, offset: Long): Long? {
+    val fields = Regex("bytes ([0-9]+)-([0-9]+)/([0-9]+)", RegexOption.IGNORE_CASE)
+        .matchEntire(header?.trim() ?: return null)?.groupValues ?: return null
+    val total = fields[3].toLongOrNull() ?: return null
+    return total.takeIf { offset > 0 && offset < total && fields[1].toLongOrNull() == offset &&
+        fields[2].toLongOrNull() == total - 1 }
 }

@@ -12,7 +12,7 @@ data class UnifiedLocalItem(
     val uri: Uri,
     val name: String,
     val bucket: String,
-    val brand: CameraBrand,
+    val brand: CameraBrand?,
     val sizeBytes: Long,
     val dateTakenMs: Long,
     val isVideo: Boolean,
@@ -24,7 +24,7 @@ data class UnifiedLocalItem(
 
 /**
  * Queries Android MediaStore for locally imported camera assets across all supported
- * Optic Link / Fujifilm / Lumix / SD Card folders in DCIM and Pictures.
+ * Optic Link / Fujifilm / Lumix folders in DCIM and Pictures.
  */
 object UnifiedLocalGallery {
 
@@ -102,11 +102,11 @@ object UnifiedLocalGallery {
                         uri = uri,
                         name = name,
                         bucket = bucket,
-                        brand = UniversalSdPolicy.inferBrand(name, "$bucket ${rel.orEmpty()}"),
+                        brand = LocalMediaClassifier.inferBrand(name, "$bucket ${rel.orEmpty()}"),
                         sizeBytes = size,
                         dateTakenMs = taken,
                         isVideo = false,
-                        isRaw = UniversalSdPolicy.isRaw(name),
+                        isRaw = LocalMediaClassifier.isRaw(name),
                     )
                 }
             }
@@ -162,7 +162,7 @@ object UnifiedLocalGallery {
                         uri = uri,
                         name = name,
                         bucket = bucket,
-                        brand = UniversalSdPolicy.inferBrand(name, "$bucket ${rel.orEmpty()}"),
+                        brand = LocalMediaClassifier.inferBrand(name, "$bucket ${rel.orEmpty()}"),
                         sizeBytes = size,
                         dateTakenMs = taken,
                         isVideo = true,

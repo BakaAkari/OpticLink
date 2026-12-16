@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -33,22 +32,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.bakaakari.lumixlink.LumixHub
 import io.github.bakaakari.lumixlink.service.ExifGeoBackfill
-import io.github.bakaakari.lumixlink.service.LumixBackgroundService
 import io.github.bakaakari.opticlink.BuildConfig
 import io.github.bakaakari.opticlink.R
 import io.github.bakaakari.opticlink.api.CameraBrand
 import io.github.bakaakari.opticlink.design.components.CleanToggleRow
 import io.github.bakaakari.opticlink.design.components.ExpressiveSegmentedControl
-import io.github.bakaakari.opticlink.design.components.InlinePagerControl
 import io.github.bakaakari.opticlink.design.components.OpticIcons
 import io.github.bakaakari.opticlink.design.components.TactileSurface
 import io.github.bakaakari.opticlink.design.components.TelemetryChip
@@ -58,26 +52,16 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import pl.mwgo.ffsync.CameraTransfer
-import pl.mwgo.ffsync.FujifilmCamera
-import pl.mwgo.ffsync.NearbyDiscovery
 import pl.mwgo.ffsync.PhotoCachePolicy
 import pl.mwgo.ffsync.Prefs as FujiPrefs
 import pl.mwgo.ffsync.TrashActivity
 import pl.mwgo.ffsync.ui.SettingsController
 
-/**
- * Paginated 3-page Studio Settings (STRICT ZERO VERTICAL SCROLL):
- * - Page 0: Multi-Brand Devices & BLE Discovery / Pairing
- * - Page 1: Brand Transfer Preferences & Offline GPS Track / EXIF Backfill / GPX Export
- * - Page 2: Unified 256 MB LRU Cache Gauge, Permissions, Trash, Diagnostics & Version
- */
 @Composable
 fun OpticSettingsScreen(
     activeBrand: CameraBrand,
     fujiTick: Int,
     fujiController: SettingsController,
-    onSelectBrand: (CameraBrand) -> Unit,
-    onRunWithBle: (() -> Unit) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var pageIndex by remember { mutableIntStateOf(0) }
@@ -90,7 +74,6 @@ fun OpticSettingsScreen(
     ) {
         ExpressiveSegmentedControl(
             options = listOf(
-                stringResource(R.string.optic_set_page_devices),
                 stringResource(R.string.optic_set_page_transfer),
                 stringResource(R.string.optic_set_page_system),
             ),
@@ -99,14 +82,7 @@ fun OpticSettingsScreen(
         )
 
         when (pageIndex) {
-            0 -> DevicesPage(
-                activeBrand = activeBrand,
-                fujiController = fujiController,
-                onSelectBrand = onSelectBrand,
-                onRunWithBle = onRunWithBle,
-                modifier = Modifier.weight(1f),
-            )
-            1 -> TransferAndGpsPage(
+            0 -> TransferAndGpsPage(
                 activeBrand = activeBrand,
                 fujiTick = fujiTick,
                 fujiController = fujiController,
@@ -114,186 +90,6 @@ fun OpticSettingsScreen(
             )
             else -> SystemPage(
                 fujiController = fujiController,
-                modifier = Modifier.weight(1f),
-            )
-        }
-    }
-}
-
-@Composable
-private fun DevicesPage(
-    activeBrand: CameraBrand,
-    fujiController: SettingsController,
-    onSelectBrand: (CameraBrand) -> Unit,
-    onRunWithBle: (() -> Unit) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val context = LocalContext.current
-    val fujiState = fujiController.state
-    val fujiPrefs = remember { FujiPrefs(context) }
-    val lumixCameras by LumixHub.cameras.collectAsState()
-    val lumixActiveId by LumixHub.activeCameraId.collectAsState()
-    val nearbyLumix by LumixHub.ble.nearby.collectAsState()
-    val scanningLumix by LumixHub.ble.scanningNearby.collectAsState()
-
-    var brandTab by remember(activeBrand) {
-        mutableIntStateOf(if (activeBrand == CameraBrand.LUMIX) 1 else 0)
-    }
-    var listPage by remember(brandTab) { mutableIntStateOf(0) }
-    var wasScanningLumix by remember { mutableStateOf(false) }
-
-    LaunchedEffect(scanningLumix) {
-        if (scanningLumix) {
-            wasScanningLumix = true
-        } else if (wasScanningLumix) {
-            wasScanningLumix = false
-            if (nearbyLumix.isEmpty()) {
-                Toast.makeText(context, R.string.optic_lumix_not_found, Toast.LENGTH_LONG).show()
-            }
-        }
-    }
-
-    Column(
-        modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            ExpressiveSegmentedControl(
-                options = listOf(
-                    stringResource(R.string.optic_brand_fuji),
-                    stringResource(R.string.optic_brand_lumix),
-                ),
-                selectedIndex = brandTab,
-                onSelect = {
-                    brandTab = it
-                    listPage = 0
-                },
-                modifier = Modifier.weight(1f),
-            )
-            TactileSurface(
-                onClick = {
-                    if (brandTab == 0) {
-                        fujiController.toggleNearbyScan()
-                    } else {
-                        if (scanningLumix) {
-                            wasScanningLumix = false
-                            LumixHub.ble.stopNearbyScan()
-                        } else {
-                            onRunWithBle { LumixHub.ble.startNearbyScan() }
-                        }
-                    }
-                },
-                cornerRadius = 14.dp,
-                backgroundColor = OpticColors.SurfaceElevated,
-                borderColor = LocalBrandPalette.current.primary.copy(alpha = 0.45f),
-                modifier = Modifier.height(40.dp),
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Icon(OpticIcons.Bluetooth, null, tint = LocalBrandPalette.current.primary, modifier = Modifier.size(15.dp))
-                    val scanning = if (brandTab == 0) fujiState.scanningNearby else scanningLumix
-                    Text(
-                        text = stringResource(if (scanning) R.string.optic_state_connecting else R.string.optic_action_pair_new),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = OpticColors.TextPrimary,
-                    )
-                }
-            }
-        }
-
-        if (brandTab == 0) {
-            val paired = fujiState.pairedDevices
-            val visibleNearby = NearbyDiscovery.visible(fujiState.nearbyDevices, fujiState.showAllNearby)
-            val rows = buildList<@Composable () -> Unit> {
-                paired.forEach { dev ->
-                    val name = FujifilmCamera.name(dev) ?: dev.address
-                    val active = activeBrand == CameraBrand.FUJIFILM && fujiPrefs.cameraAddress == dev.address
-                    add {
-                        DeviceRow(
-                            title = name,
-                            badge = if (active) stringResource(R.string.optic_garage_active) else "FUJI",
-                            accent = OpticColors.Emerald,
-                            active = active,
-                            onClick = {
-                                fujiController.selectCamera(dev)
-                                onSelectBrand(CameraBrand.FUJIFILM)
-                            },
-                        )
-                    }
-                }
-                visibleNearby.forEach { found ->
-                    add {
-                        DeviceRow(
-                            title = found.name ?: found.address,
-                            badge = NearbyDiscovery.formatRssi(found.rssi),
-                            accent = OpticColors.Brass,
-                            active = false,
-                            onClick = { fujiController.pairNearby(found) },
-                        )
-                    }
-                }
-            }
-            PaginatedRows(
-                rows = rows,
-                page = listPage,
-                pageSize = 4,
-                emptyText = stringResource(R.string.optic_garage_empty_fuji),
-                onPageChange = { listPage = it },
-                modifier = Modifier.weight(1f),
-            )
-        } else {
-            val rows = buildList<@Composable () -> Unit> {
-                lumixCameras.forEach { cam ->
-                    val active = activeBrand == CameraBrand.LUMIX && cam.id == lumixActiveId
-                    add {
-                        DeviceRow(
-                            title = cam.name.ifBlank { "LUMIX" },
-                            badge = if (active) stringResource(R.string.optic_garage_active) else "LUMIX",
-                            accent = OpticColors.CrimsonBright,
-                            active = active,
-                            onClick = {
-                                LumixHub.selectCamera(cam.id)
-                                onSelectBrand(CameraBrand.LUMIX)
-                            },
-                            onLongClick = { LumixHub.forgetCamera(cam.id) },
-                        )
-                    }
-                }
-                nearbyLumix.forEach { hit ->
-                    if (lumixCameras.none { it.id == hit.id }) {
-                        add {
-                            DeviceRow(
-                                title = hit.name,
-                                badge = "${hit.rssi} dBm",
-                                accent = OpticColors.Amber,
-                                active = false,
-                                onClick = {
-                                    wasScanningLumix = false
-                                    LumixHub.ble.stopNearbyScan()
-                                    onRunWithBle {
-                                        LumixHub.ble.clearError()
-                                        LumixHub.bleOnly(targetSerial = hit.serial, targetName = hit.name)
-                                        onSelectBrand(CameraBrand.LUMIX)
-                                    }
-                                },
-                            )
-                        }
-                    }
-                }
-            }
-            PaginatedRows(
-                rows = rows,
-                page = listPage,
-                pageSize = 4,
-                emptyText = stringResource(R.string.optic_garage_empty_lumix),
-                onPageChange = { listPage = it },
                 modifier = Modifier.weight(1f),
             )
         }
@@ -314,9 +110,7 @@ private fun TransferAndGpsPage(
     val fujiPrefs = remember(fujiTick) { FujiPrefs(context) }
     val fujiState = fujiController.state
 
-    val lumixAutoSwitch by LumixHub.autoSwitchCamera.collectAsState()
     val lumixOfflineTrack by LumixHub.offlineGpsTrack.collectAsState()
-    var lumixBg by remember { mutableStateOf(LumixHub.prefs.backgroundSync) }
     val lumixTrackCount by LumixHub.gpsTrack.pointCount.collectAsState()
     var backfillingLumix by remember { mutableStateOf(false) }
 
@@ -337,26 +131,6 @@ private fun TransferAndGpsPage(
                 title = stringResource(R.string.optic_set_geotag),
                 checked = fujiPrefs.cameraGeoEnabled,
                 onCheckedChange = { fujiController.setGeoEnabled(it) },
-            )
-            CleanToggleRow(
-                title = stringResource(R.string.optic_set_auto_switch),
-                checked = fujiPrefs.autoSwitchCamera,
-                onCheckedChange = { fujiController.setAutoSwitch(it) },
-            )
-        } else if (activeBrand == CameraBrand.LUMIX) {
-            CleanToggleRow(
-                title = stringResource(R.string.optic_set_bg_service),
-                checked = lumixBg,
-                onCheckedChange = { on ->
-                    lumixBg = on
-                    LumixHub.prefs.backgroundSync = on
-                    if (on) LumixBackgroundService.start(context) else LumixBackgroundService.stop(context)
-                },
-            )
-            CleanToggleRow(
-                title = stringResource(R.string.optic_set_auto_switch),
-                checked = lumixAutoSwitch,
-                onCheckedChange = { LumixHub.setAutoSwitch(it) },
             )
         }
 
@@ -580,104 +354,6 @@ private fun SystemPage(
                     Text("LOG", style = MaterialTheme.typography.labelSmall, color = OpticColors.TextSecondary)
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun DeviceRow(
-    title: String,
-    badge: String,
-    accent: Color,
-    active: Boolean,
-    onClick: () -> Unit,
-    onLongClick: (() -> Unit)? = null,
-) {
-    TactileSurface(
-        onClick = onClick,
-        onLongClick = onLongClick,
-        cornerRadius = 16.dp,
-        backgroundColor = if (active) accent.copy(alpha = 0.12f) else OpticColors.SurfaceElevated,
-        borderColor = if (active) accent.copy(alpha = 0.55f) else OpticColors.Border,
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(54.dp),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(7.dp)
-                    .clip(CircleShape)
-                    .background(if (active) accent else OpticColors.TextMuted),
-            )
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
-                color = OpticColors.TextPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            TelemetryChip(text = badge, color = if (active) accent else OpticColors.TextSecondary)
-        }
-    }
-}
-
-@Composable
-private fun PaginatedRows(
-    rows: List<@Composable () -> Unit>,
-    page: Int,
-    pageSize: Int,
-    emptyText: String,
-    onPageChange: (Int) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val totalPages = ((rows.size - 1).coerceAtLeast(0) / pageSize) + 1
-    val safePage = page.coerceIn(0, totalPages - 1)
-    val slice = rows.drop(safePage * pageSize).take(pageSize)
-
-    Column(
-        modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.SpaceBetween,
-    ) {
-        if (slice.isEmpty()) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(92.dp)
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(OpticColors.SurfaceElevated)
-                    .border(0.8.dp, OpticColors.Border, RoundedCornerShape(18.dp)),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(emptyText, style = MaterialTheme.typography.labelLarge, color = OpticColors.TextMuted)
-            }
-        } else {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                slice.forEach { it() }
-            }
-        }
-
-        if (totalPages > 1) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
-            ) {
-                InlinePagerControl(
-                    page = safePage,
-                    totalPages = totalPages,
-                    onPrev = { if (safePage > 0) onPageChange(safePage - 1) },
-                    onNext = { if (safePage < totalPages - 1) onPageChange(safePage + 1) },
-                )
-            }
-        } else {
-            Spacer(Modifier.height(1.dp))
         }
     }
 }

@@ -71,6 +71,8 @@ class MockTx3Server(
     private val fps: Int = 15,
     private val accessMode: String = "remote",
     private val emptyCardReturns701: Boolean = false,
+    private val requirePlayForBrowse: Boolean = false,
+    private val unavailableBrowses: Int = 0,
     private val log: (String) -> Unit = {},
 ) {
     enum class Kind { JPG, RAW_JPG, RAW, MP4 }
@@ -95,6 +97,7 @@ class MockTx3Server(
     @Volatile var afY = -1; private set
     val settings = ConcurrentHashMap<String, String>()
     @Volatile private var flashUntil = 0L
+    private val browseCalls = java.util.concurrent.atomic.AtomicInteger()
     val commandLog = CopyOnWriteArrayList<String>()
 
     // Zoom: position 0..1 integrated over time while a rocker is held.
@@ -213,7 +216,10 @@ class MockTx3Server(
                     req.path == "/cam.cgi" -> respondText(out, 200, camCgi(req, s.inetAddress), "text/xml")
                     req.path == "/Lumix/Server0/ddd" -> respondText(out, 200, dddXml(), "text/xml; charset=\"utf-8\"")
                     req.path == "/Server0/CDS_control" && req.method == "POST" -> {
-                        if (photos.isEmpty() && emptyCardReturns701) {
+                        commandLog += "browse"
+                        if ((requirePlayForBrowse && "camcmd//playmode" !in commandLog) ||
+                            browseCalls.incrementAndGet() <= unavailableBrowses ||
+                            (photos.isEmpty() && emptyCardReturns701)) {
                             respondText(out, 500, upnpFault701(), "text/xml; charset=\"utf-8\"")
                         } else {
                             respondText(out, 200, browse(String(req.body)), "text/xml; charset=\"utf-8\"")
@@ -359,8 +365,8 @@ class MockTx3Server(
         sb.append("<dc:title>${p.name}.${if (isVideo) "MP4" else if (p.kind == Kind.RAW) "RW2" else "JPG"}</dc:title>")
         sb.append("<dc:date>${dateFmt.format(Date(p.timeMs))}</dc:date>")
         sb.append("<upnp:class>object.item.${if (isVideo) "videoItem" else "imageItem.photo"}</upnp:class>")
-        sb.append("<res protocolInfo=\"http-get:*:image/jpeg:DLNA.ORG_PN=CAM_TN\" size=\"${size(p, "TN.JPG")}\">${mediaUrl(p, "TN.JPG")}</res>")
-        sb.append("<res protocolInfo=\"http-get:*:image/jpeg:DLNA.ORG_PN=CAM_LRGTN\" size=\"${size(p, "LRGTN.JPG")}\">${mediaUrl(p, "LRGTN.JPG")}</res>")
+        sb.append("<res protocolInfo=\"http-get:*:image/jpeg:DLNA.ORG_PN=JPEG_TN;DLNA.ORG_OP=01;PANASONIC.COM_PN=CAM_TN\" size=\"${size(p, "TN.JPG")}\">${mediaUrl(p, "TN.JPG")}</res>")
+        sb.append("<res protocolInfo=\"http-get:*:image/jpeg:DLNA.ORG_PN=JPEG_MED;DLNA.ORG_CI=1;PANASONIC.COM_PN=CAM_LRGTN\" size=\"${size(p, "LRGTN.JPG")}\">${mediaUrl(p, "LRGTN.JPG")}</res>")
         when (p.kind) {
             Kind.JPG -> sb.append(orgRes(p, "image/jpeg", "ORG.JPG"))
             Kind.RAW_JPG -> { sb.append(orgRes(p, "image/jpeg", "ORG.JPG")); sb.append(rawRes(p)) }
@@ -375,7 +381,7 @@ class MockTx3Server(
         "<res protocolInfo=\"http-get:*:$mime:DLNA.ORG_PN=CAM_ORG\" size=\"${size(p, v)}\">${mediaUrl(p, v)}</res>"
 
     private fun rawRes(p: Photo) =
-        "<res protocolInfo=\"http-get:*:image/x-panasonic-rw2:DLNA.ORG_PN=CAM_RAW\" size=\"${size(p, "RAW.RW2")}\">${mediaUrl(p, "RAW.RW2")}</res>"
+        "<res protocolInfo=\"http-get:*:image/x-panasonic-rw2:PANASONIC.COM_PN=CAM_RAW\" size=\"${size(p, "RAW.RW2")}\">${mediaUrl(p, "RAW.RW2")}</res>"
 
     private fun size(p: Photo, variant: String): Long = blobs["${p.id}/$variant"]?.size?.toLong() ?: when (variant) {
         "RAW.RW2" -> RAW_SIZE.toLong()

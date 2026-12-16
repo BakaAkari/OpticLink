@@ -9,7 +9,6 @@ import android.bluetooth.le.ScanSettings
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
-import android.os.SystemClock
 import android.util.Log
 
 /** Unpaired devices seen by the settings screen's scan: kept, merged and ordered without Android. */
@@ -59,42 +58,9 @@ object NearbyDiscovery {
 }
 
 /**
- * Decides whether entering the gallery should automatically join the camera's
- * Wi-Fi in fast browse/thumbnail mode (listing + lightweight EXIF previews,
- * without bulk-downloading full originals). Pure Kotlin so every guard is
- * unit-tested on the JVM.
- */
-object GalleryAutoConnect {
-
-    fun shouldConnect(
-        autoConnectEnabled: Boolean,
-        cameraEnabled: Boolean,
-        cameraConfigured: Boolean,
-        bleReady: Boolean,
-        savedWifiVisible: Boolean,
-        wifiAlreadyActive: Boolean,
-        alreadyTriedThisVisit: Boolean,
-        userDisconnected: Boolean,
-        sequenceRunning: Boolean,
-        syncOnOpen: Boolean,
-    ): Boolean =
-        autoConnectEnabled &&
-            cameraEnabled &&
-            cameraConfigured &&
-            (bleReady || savedWifiVisible) &&
-            !wifiAlreadyActive &&
-            !alreadyTriedThisVisit &&
-            !userDisconnected &&
-            !sequenceRunning &&
-            !syncOnOpen
-}
-
-/**
- * While a screen of the app is open, looks hard for the active camera (and, when
- * auto-switch is enabled, other paired Fujifilm cameras) and connects the moment
- * one is found. The background scan is cheap but slow, and some phones deliver
- * it late or never; this one runs only in the foreground, for a few seconds, and
- * stops as soon as the link is up.
+ * While a screen of the app is open, looks hard for the watched cameras for a
+ * few seconds to tell whether they are on. It only updates presence: it never
+ * starts, wakes or switches a link, which is left to the user.
  */
 @SuppressLint("MissingPermission")
 object CameraAutoConnect {
@@ -109,7 +75,6 @@ object CameraAutoConnect {
     private val main = Handler(Looper.getMainLooper())
     private var callback: ScanCallback? = null
     private var appContext: Context? = null
-    private var lastDirectProbeMs = Long.MIN_VALUE / 2
     private val timeout = Runnable {
         Log.i(Prefs.TAG, "Foreground camera scan timed out")
         stop()
@@ -125,16 +90,6 @@ object CameraAutoConnect {
             return
         }
         appContext = app
-        // The camera may already be on yet silent, held by another link: a connection reaches it anyway.
-        val now = SystemClock.elapsedRealtime()
-        if (!CameraLinkService.running) {
-            if (now - lastDirectProbeMs >= DIRECT_PROBE_COOLDOWN_MS) {
-                lastDirectProbeMs = now
-                CameraLinkService.start(app)
-            }
-        } else {
-            CameraLinkService.instance?.wakeNow()
-        }
         if (callback != null) return
         val scanner = adapter?.bluetoothLeScanner ?: return
         if (!Permissions.hasBluetoothScan(app)) return
@@ -182,20 +137,10 @@ object CameraAutoConnect {
             ?: FujifilmCamera.name(result.device)
         Log.i(Prefs.TAG, "Foreground scan found $addr ($advertisedName) rssi ${result.rssi}")
 
-        if (addr.equals(prefs.cameraAddress, ignoreCase = true)) {
-            prefs.setNearbyFor(addr, true)
-            prefs.setLastSeenFor(addr, System.currentTimeMillis())
-            stop()
-            val service = CameraLinkService.instance
-            if (service != null) service.wakeNow() else CameraLinkService.start(app)
-            onStateChange?.invoke()
-        } else {
-            val switched = FujifilmCamera.handleCameraSighting(app, addr, advertisedName, nearby = true)
-            if (switched) {
-                stop()
-                onStateChange?.invoke()
-            }
-        }
+        // Presence only, for the active body and any other paired one alike.
+        FujifilmCamera.handleCameraSighting(app, addr, advertisedName, nearby = true)
+        if (addr.equals(prefs.cameraAddress, ignoreCase = true)) stop()
+        onStateChange?.invoke()
     }
 
     fun stop() {
@@ -216,6 +161,5 @@ object CameraAutoConnect {
         }
     }
 
-    private const val DIRECT_PROBE_COOLDOWN_MS = 15_000L
     private const val FOREGROUND_SCAN_MS = 12_000L
 }

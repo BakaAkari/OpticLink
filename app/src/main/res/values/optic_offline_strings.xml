@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="optic_offline_snapshot">Offline · %1$d on card · %2$d queued</string>
+    <string name="optic_offline_listing">Reading the card…</string>
+    <string name="optic_offline_importing">Importing %1$d/%2$d</string>
+    <string name="optic_offline_idle">Linked · %1$d queued</string>
+    <string name="optic_offline_unsafe">Cannot verify which camera this is. Auto-import is off.</string>
+    <string name="optic_offline_paused">Import paused · %1$d queued</string>
+    <string name="optic_offline_baseline_pending">The first full card read sets the baseline. Nothing imports on its own before that.</string>
+    <string name="optic_offline_parked">%1$d failed repeatedly</string>
+    <string name="optic_offline_auto">Auto-import new</string>
+    <string name="optic_offline_import_now">Import now</string>
+    <string name="optic_offline_queue_n">Queue %1$d</string>
+    <string name="optic_offline_unqueue">Unqueue</string>
+    <string name="optic_offline_clear_queue">Clear queue</string>
+    <string name="optic_offline_queued_badge">QUEUED</string>
+    <string name="optic_offline_hint">Long-press to pick photos for import while offline</string>
+    <string name="optic_queue_save_error">Could not save queue. Check storage and retry.</string>
+    <string name="optic_queue_waiting">%1$d not verified on this card. Selections kept.</string>
+    <string name="optic_queue_restored">Queue restored from backup. Check recent picks.</string>
+</resources>

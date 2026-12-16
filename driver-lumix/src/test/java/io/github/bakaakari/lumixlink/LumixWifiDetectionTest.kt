@@ -119,4 +119,9 @@ class LumixWifiDetectionTest {
         assertEquals(PreferredWifiBand.BAND_24_GHZ, CameraWifiConnector.preferredBandFor(null, true))
         assertEquals(PreferredWifiBand.ANY, CameraWifiConnector.preferredBandFor(null, false))
     }
+
+    @Test
+    fun sameModelDoesNotProveIdentityWhenSerialIsMissing() {
+        assertFalse(LumixBleManager.shouldReuseActiveLink(true, null, "TX3", "AABBCCDDEE", "TX3"))
+    }
 }

@@ -79,6 +79,8 @@ class ZoomImageView @JvmOverloads constructor(context: Context, attrs: Attribute
     private var dragEnded = false
     /** A second finger came down first: a pinch, never a vertical drag. */
     private var pinching = false
+    private var startAtLeft = false
+    private var startAtRight = false
     private var downX = 0f
     private var downY = 0f
     private var velocity: android.view.VelocityTracker? = null
@@ -149,6 +151,9 @@ class ZoomImageView @JvmOverloads constructor(context: Context, attrs: Attribute
         when (event.actionMasked) {
             // On the screen, not in the view: the view itself moves with the drag.
             MotionEvent.ACTION_DOWN -> {
+                val initial = if (scale > 1.01f) shownBounds() else null
+                startAtLeft = initial != null && initial.left >= -0.5f
+                startAtRight = initial != null && initial.right <= width + 0.5f
                 downX = event.rawX
                 downY = event.rawY
                 dragging = false
@@ -280,7 +285,13 @@ class ZoomImageView @JvmOverloads constructor(context: Context, attrs: Attribute
         } else {
             gestures.onTouchEvent(event)
         }
-        parent?.requestDisallowInterceptTouchEvent(scale > 1.01f || event.pointerCount > 1 || dragging || dragEnded)
+        // Hand off only a new outward drag. A pan ending at the edge must not fling past the photo.
+        val dx = event.rawX - downX
+        val outward = event.actionMasked == MotionEvent.ACTION_MOVE && !pinching &&
+            kotlin.math.abs(dx) > kotlin.math.abs(event.rawY - downY) &&
+            ((startAtLeft && dx > touchSlop) || (startAtRight && dx < -touchSlop))
+        parent?.requestDisallowInterceptTouchEvent((scale > 1.01f && !outward) ||
+            event.pointerCount > 1 || dragging || dragEnded)
         return true
     }
 

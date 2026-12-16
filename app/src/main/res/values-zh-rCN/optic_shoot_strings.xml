@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="optic_shoot_arming">正在启用蓝牙快门…</string>
+    <string name="optic_shoot_self_timer">自拍定时</string>
+    <string name="optic_shoot_timer_off">关</string>
+    <string name="optic_shoot_hold_to_stop">长按停止</string>
+    <string name="optic_shoot_hold">按住</string>
+    <string name="optic_shoot_tap">轻点</string>
+    <string name="optic_shoot_fuji_busy">正在传图 · 快门暂停</string>
+    <string name="optic_shoot_bulb_needs_ble">B门需要蓝牙遥控</string>
+    <string name="optic_shoot_wifi_tap_only">Wi-Fi：仅支持单次拍摄</string>
+    <string name="optic_shoot_done">完成 · %1$d 张</string>
+    <string name="optic_shoot_stopped">已停止 · %1$d 张</string>
+    <string name="optic_shoot_link_lost">连接中断 · %1$d 张</string>
+    <string name="optic_shoot_rejected">相机拒绝：%1$s</string>
+    <string name="optic_live_connecting">正在连接…</string>
+    <string name="optic_live_retry">重试</string>
+    <string name="optic_live_applied">%1$s → %2$s</string>
+    <string name="optic_live_rejected">%1$s 被拒绝（%2$s）</string>
+    <string name="optic_live_unsupported">机身不支持</string>
+    <string name="optic_live_reading">正在读取相机…</string>
+    <string name="optic_live_unconfirmed">%1$s · 机身未确认</string>
+</resources>

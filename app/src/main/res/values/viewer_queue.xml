@@ -1,0 +1,4 @@
+<resources>
+    <string name="viewer_add_pending">Queue import</string>
+    <string name="viewer_remove_pending">Remove from queue</string>
+</resources>

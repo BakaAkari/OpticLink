@@ -9,6 +9,8 @@ import io.github.bakaakari.lumixlink.protocol.LumixUpnpBrowser
 import io.github.bakaakari.lumixlink.protocol.LumixWifiClient
 import io.github.bakaakari.lumixlink.protocol.MediaKind
 import io.github.bakaakari.lumixlink.protocol.UrlOpener
+import kotlinx.coroutines.runBlocking
+import io.github.bakaakari.lumixlink.protocol.DirectoryUnavailable
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -83,17 +85,44 @@ class MockTx3IntegrationTest {
         }
     }
 
-    @Test fun emptyCardUpnp701ReturnsZeroInsteadOfThrowing() {
-        val emptyServer = MockTx3Server(initialPhotos = 0, emptyCardReturns701 = true)
-        val p = emptyServer.start()
+    private fun withGallery(camera: MockTx3Server, check: suspend (CameraSession) -> Unit) {
+        val port = camera.start()
         try {
-            val emptyUpnp = LumixUpnpBrowser("127.0.0.1", p)
-            assertEquals(0, emptyUpnp.totalCount())
-            val res = emptyUpnp.browse(0, 50)
-            assertTrue(res.items.isEmpty())
-            assertEquals(0, res.totalMatches)
+            val session = CameraSession("127.0.0.1", port, port, null) {}
+            session.seedMode("play")
+            runBlocking { check(session) }
         } finally {
-            emptyServer.stop()
+            camera.stop()
+        }
+    }
+
+    @Test fun seededPlayStillEntersPlaybackAndRecoversFromTransient701() {
+        val camera = MockTx3Server(initialPhotos = 137, requirePlayForBrowse = true, unavailableBrowses = 1)
+        withGallery(camera) { session ->
+            val (total, page) = session.firstMediaPage(50)
+            assertEquals(137, total)
+            assertEquals(50, page.size)
+            assertTrue(page.first().id > page.last().id)
+            assertEquals(listOf("camcmd//playmode", "get_content_info//", "browse"), camera.commandLog.take(3))
+            assertEquals(2, camera.commandLog.count { it == "browse" })
+        }
+    }
+
+    @Test fun persistent701WithMediaIsNotAnEmptyCard() {
+        val camera = MockTx3Server(initialPhotos = 4, unavailableBrowses = 5)
+        withGallery(camera) { session ->
+            val failure = runCatching { session.firstMediaPage(50) }.exceptionOrNull()
+            assertTrue(failure is DirectoryUnavailable)
+            assertEquals(3, camera.commandLog.count { it == "browse" })
+        }
+    }
+
+    @Test fun emptyCardNeedsIndependentCountConfirmation() {
+        withGallery(MockTx3Server(initialPhotos = 0, emptyCardReturns701 = true)) { session ->
+            assertTrue(runCatching { session.upnp.totalCount() }.exceptionOrNull() is DirectoryUnavailable)
+            val (total, page) = session.firstMediaPage(50)
+            assertEquals(0, total)
+            assertTrue(page.isEmpty())
         }
     }
 

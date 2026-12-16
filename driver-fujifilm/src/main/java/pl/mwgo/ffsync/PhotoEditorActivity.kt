@@ -114,6 +114,7 @@ class PhotoEditorActivity : ScreenActivity() {
         binding.rotateLeft.setOnClickListener { turn(-1) }
         binding.rotateRight.setOnClickListener { turn(1) }
         binding.saveCopy.setOnClickListener { save(overwrite = false) }
+        if (intent.getBooleanExtra(STUDIO_COPY, false)) binding.save.visibility = View.GONE
         binding.save.setOnClickListener {
             // Over the original there is no way back on the phone.
             com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
@@ -353,7 +354,7 @@ class PhotoEditorActivity : ScreenActivity() {
             contentResolver.delete(uri, null, null)
             throw error
         }
-        CameraPhotos.addEdit(this, uri, editName(name), taken)
+        if (!intent.getBooleanExtra(STUDIO_COPY, false)) CameraPhotos.addEdit(this, uri, editName(name), taken)
         return uri
     }
 
@@ -456,6 +457,8 @@ class PhotoEditorActivity : ScreenActivity() {
             ExifInterface.TAG_GPS_ALTITUDE, ExifInterface.TAG_GPS_ALTITUDE_REF,
             ExifInterface.TAG_GPS_TIMESTAMP, ExifInterface.TAG_GPS_DATESTAMP,
         )
+
+        const val STUDIO_COPY = "opticlink.studio.copy"
 
         fun intent(context: Context, uri: Uri): Intent = Intent(context, PhotoEditorActivity::class.java).setData(uri)
     }

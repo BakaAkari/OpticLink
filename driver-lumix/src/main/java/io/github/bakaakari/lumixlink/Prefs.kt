@@ -54,7 +54,7 @@ class Prefs(context: Context) {
         set(v) = sp.edit { putBoolean("offlineGpsTrack", v) }
 
     var autoSwitchCamera: Boolean
-        get() = sp.getBoolean("autoSwitchCamera", true)
+        get() = sp.getBoolean("autoSwitchCamera", false)
         set(v) = sp.edit { putBoolean("autoSwitchCamera", v) }
 
     var activeCameraId: String?
@@ -185,10 +185,6 @@ class Prefs(context: Context) {
         set(v) = sp.edit { putString("cull_flags", PhotoCulling.encode(v)) }
 
     // ---- Transfers -------------------------------------------------------------------------
-
-    var importedKeys: Set<String>
-        get() = sp.getStringSet("imported", emptySet()) ?: emptySet()
-        set(v) = sp.edit { putStringSet("imported", v) }
 
     var downloadedIds: Set<String>
         get() = sp.getStringSet("downloaded", emptySet()) ?: emptySet()

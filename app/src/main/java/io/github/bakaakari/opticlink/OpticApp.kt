@@ -5,6 +5,9 @@ import android.content.Intent
 import io.github.bakaakari.lumixlink.LumixHub
 import io.github.bakaakari.lumixlink.OpticLumixRoutes
 import pl.mwgo.ffsync.OpticFujiRoutes
+import io.github.bakaakari.opticlink.api.CameraBrand
+import io.github.bakaakari.opticlink.media.offline.BodyIdentity
+import io.github.bakaakari.opticlink.offline.OfflineImportEngine
 
 class OpticApp : Application() {
     override fun onCreate() {
@@ -19,5 +22,18 @@ class OpticApp : Application() {
         }
         LumixHub.init(this)
         OpticCoordinator.init(this)
+        registerActivityLifecycleCallbacks(CameraIdleGuard)
+        fun bodyFor(key: String): String? = OfflineImportEngine.activeBodyKey(CameraBrand.FUJIFILM)
+            ?.takeIf { BodyIdentity.fujiKeyBelongs(key, it.removePrefix(BodyIdentity.FUJI_PREFIX)) }
+        OpticFujiRoutes.queueUpdates = OfflineImportEngine.bodies
+        OpticFujiRoutes.queuedImport = { key ->
+            bodyFor(key)?.let { OfflineImportEngine.bodies.value[it]?.queued?.contains(key) }
+        }
+        OpticFujiRoutes.setQueuedImport = { key, add ->
+            bodyFor(key)?.let {
+                if (add) OfflineImportEngine.enqueue(it, listOf(key))
+                else OfflineImportEngine.dequeue(it, listOf(key))
+            }
+        }
     }
 }

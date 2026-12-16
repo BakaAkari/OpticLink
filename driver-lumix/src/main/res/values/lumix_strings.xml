@@ -6,6 +6,5 @@
     <string name="lumix_transfer_channel">Optic Link transfer</string>
     <string name="lumix_transfer_title">Transferring</string>
     <string name="lumix_transfer_downloading">Downloading photos</string>
-    <string name="lumix_transfer_importing">Importing SD card</string>
     <string name="lumix_action_cancel">Cancel</string>
 </resources>

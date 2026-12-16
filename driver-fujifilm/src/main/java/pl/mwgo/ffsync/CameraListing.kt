@@ -114,21 +114,30 @@ internal object CameraListing {
 
     /**
      * Deduplicates identical copies across dual-slot Backup cards (same
-     * filename + non-blank captureDate), preferring [preferredSlot] so grid
-     * thumbnails and downloads stay on the active card without switching slots.
+     * filename + non-blank captureDate + size on another card), preferring
+     * [preferredSlot] so grid thumbnails and downloads stay on the active card
+     * without switching slots. Same name and second but a different size is
+     * another picture: both stay, told apart by their card in [FujiPhotoKey].
      */
     fun deduplicateAcrossSlots(infos: List<FujiPtp.ObjectInfo>, preferredSlot: Int): List<FujiPtp.ObjectInfo> {
         if (infos.size <= 1) return infos
         val ordered = infos.sortedByDescending { it.slot == preferredSlot }
-        val seen = HashSet<String>(ordered.size)
+        val kept = HashMap<String, MutableList<FujiPtp.ObjectInfo>>(ordered.size)
         val result = ArrayList<FujiPtp.ObjectInfo>(ordered.size)
         for (info in ordered) {
-            val dedupKey = if (info.captureDate.isNotBlank()) {
-                "${info.filename.uppercase(Locale.US)}|${info.captureDate}"
-            } else {
-                "slot:${info.slot}|handle:${info.handle}"
+            if (info.captureDate.isBlank()) {
+                result += info
+                continue
             }
-            if (seen.add(dedupKey)) result += info
+            val same = kept.getOrPut("${info.filename.uppercase(Locale.US)}|${info.captureDate}") { mutableListOf() }
+            // On one card the key would be the same; an unknown size (0) cannot tell copies apart: merged, as before.
+            val copy = same.any {
+                FujiPhotoKey.cardOf(it.slot) == FujiPhotoKey.cardOf(info.slot) ||
+                    it.size == info.size || it.size == 0L || info.size == 0L
+            }
+            if (copy) continue
+            same += info
+            result += info
         }
         return result
     }

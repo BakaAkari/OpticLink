@@ -510,16 +510,6 @@
     <string name="shutter_frame_exp_chip">Frame %1$s</string>
     <string name="shutter_nd_chip" translatable="false">ND</string>
 
-    <!-- v0.7 USB-C SD Card Import, Offline GPS Track, and Pick & Reject Culling. -->
-    <string name="hub_tile_sd">SD Card</string>
-    <string name="sd_import_button">Import from SD card</string>
-    <string name="sd_import_scanning">Scanning SD card…</string>
-    <string name="sd_import_progress">SD %1$d/%2$d · %3$s</string>
-    <string name="sd_import_done">Imported %1$d files (%2$d skipped)</string>
-    <string name="sd_import_done_geo">Imported %1$d files (%2$d geotagged)</string>
-    <string name="sd_import_nothing_new">No new files (%1$d already imported)</string>
-    <string name="sd_import_cancelled">SD import stopped (%1$d imported)</string>
-    <string name="sd_import_busy">An SD card import is already running</string>
 
     <string name="track_offline_switch">Offline GPS track</string>
     <string name="track_points_chip">%1$d pts</string>

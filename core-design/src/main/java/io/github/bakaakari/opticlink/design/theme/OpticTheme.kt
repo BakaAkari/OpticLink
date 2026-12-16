@@ -53,7 +53,7 @@ object OpticColors {
     val CrimsonDeep = Color(0xFF9B111D)
     val CrimsonDim = Color(0x2EE12534)
 
-    // Universal / USB-C / Caution tokens
+    // Universal / Caution tokens
     val Amber = Color(0xFFF59E0B)
     val AmberBright = Color(0xFFFBBF24)
     val AmberDeep = Color(0xFFB45309)
@@ -112,27 +112,9 @@ data class BrandPalette(
             onPrimary = Color.White,
         )
 
-        val UsbCard = BrandPalette(
-            brand = CameraBrand.USB_CARD,
-            primary = OpticColors.Amber,
-            primaryBright = OpticColors.AmberBright,
-            primaryDeep = OpticColors.AmberDeep,
-            primaryDim = OpticColors.AmberDim,
-            secondary = OpticColors.Emerald,
-            secondaryBright = OpticColors.EmeraldBright,
-            secondaryDim = OpticColors.EmeraldDim,
-            shutterRing = OpticColors.Amber,
-            shutterRingBright = OpticColors.AmberBright,
-            shutterRingDeep = OpticColors.AmberDeep,
-            coatingA = OpticColors.Amber,
-            coatingB = OpticColors.Emerald,
-            onPrimary = OpticColors.Void,
-        )
-
         fun forBrand(brand: CameraBrand): BrandPalette = when (brand) {
             CameraBrand.FUJIFILM -> Fujifilm
             CameraBrand.LUMIX -> Lumix
-            CameraBrand.USB_CARD -> UsbCard
         }
     }
 }
@@ -204,7 +186,7 @@ private val StudioTypography = Typography(
 
 /**
  * Brand-adaptive Obsidian Studio theme with critically-damped smooth palette morphing
- * whenever the user switches between Fujifilm, Panasonic Lumix, and USB-C Reader modes.
+ * whenever the user switches between Fujifilm and Panasonic Lumix.
  */
 @Composable
 fun OpticLinkTheme(

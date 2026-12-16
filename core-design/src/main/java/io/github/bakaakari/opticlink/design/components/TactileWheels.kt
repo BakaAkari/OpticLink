@@ -25,6 +25,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -238,6 +239,8 @@ fun MachinedShutterDial(
     val palette = LocalBrandPalette.current
     val view = LocalView.current
     var pressed by remember { mutableStateOf(false) }
+    val latestDown by rememberUpdatedState(onPressDown)
+    val latestUp by rememberUpdatedState(onPressUp)
 
     val scale by animateFloatAsState(
         targetValue = if (pressed) 0.94f else 1f,
@@ -263,23 +266,31 @@ fun MachinedShutterDial(
                 scaleY = scale
                 alpha = if (enabled) 1f else 0.58f
             }
-            .pointerInput(onPressDown, onPressUp) {
+            .pointerInput(enabled) {
+                if (!enabled) return@pointerInput
                 awaitEachGesture {
-                    awaitFirstDown(requireUnconsumed = false)
+                    val down = awaitFirstDown()
+                    down.consume()
+                    // A tilt/countdown recomposition must not cancel the matching release.
+                    val release = latestUp
+                    var cancelled = true
                     pressed = true
-                    view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                    onPressDown()
-                    var cancelled = false
-                    while (true) {
-                        val event = awaitPointerEvent()
-                        val change = event.changes.firstOrNull()
-                        if (change == null || !change.pressed) {
-                            cancelled = change == null
-                            break
+                    try {
+                        view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                        latestDown()
+                        while (true) {
+                            val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
+                            if (change.isConsumed) break
+                            if (!change.pressed) {
+                                cancelled = false
+                                change.consume()
+                                break
+                            }
                         }
+                    } finally {
+                        pressed = false
+                        release(cancelled)
                     }
-                    pressed = false
-                    onPressUp(cancelled)
                 }
             },
         contentAlignment = Alignment.Center,

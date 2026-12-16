@@ -18,7 +18,7 @@ import io.github.bakaakari.lumixlink.R
 import io.github.bakaakari.lumixlink.OpticLumixRoutes
 
 /**
- * Foreground service keeping Wi-Fi photo downloads and USB-C SD card imports alive
+ * Foreground service keeping Wi-Fi photo downloads alive
  * across screen-off / ColorOS background transitions, with live progress and a Cancel action.
  */
 class TransferForegroundService : Service() {

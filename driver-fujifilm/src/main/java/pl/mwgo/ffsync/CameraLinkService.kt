@@ -53,7 +53,7 @@ class CameraLinkService : Service() {
     private var busy = false
     private val stuck = Runnable { Log.w(Prefs.TAG, "Camera did not answer, moving on"); done() }
     private val tick = Runnable { sync() }
-    /** Coming back after the link dropped, see [lost]; cancelled by [wakeNow]. */
+    /** Bounded retry of the initial manual connection only. */
     private val reconnectLink = Runnable { if (gatt == null) connect() }
     /**
      * Some stacks take some 30 s to fail a connection to a camera that is off;
@@ -77,7 +77,6 @@ class CameraLinkService : Service() {
         running = true
         instance = this
         listenPassively()
-        OfflineTrackRecorder.sync(this)
     }
 
     /** Fixes other apps ask for, kept for the track at no cost to the battery. */
@@ -94,12 +93,22 @@ class CameraLinkService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         // Every startForegroundService wants its own startForeground, promoted already or not.
         startForegroundCompat(status(), promote = true)
+        val scanned = intent?.getStringExtra("scannedBody")
+        if (gatt == null && scanned != null) {
+            val age = android.os.SystemClock.elapsedRealtime() - intent.getLongExtra("scanTime", -1L)
+            if (scanned != prefs.cameraAddress || age !in 0L..1500L) {
+                stopSelf(startId)
+                return START_NOT_STICKY
+            }
+            attempts = MAX_ATTEMPTS - 1 // Never retry a discovery-triggered connection.
+        }
         if (gatt == null) connect()
         return START_NOT_STICKY
     }
 
     /** Whether a shutter request would reach the camera right now. */
-    val ready: Boolean get() = connected && characteristic(FujifilmGeo.SHOOTING_REQUEST) != null
+    val ready: Boolean get() = connected && gatt?.device?.address.equals(prefs.cameraAddress, true) &&
+        characteristic(FujifilmGeo.SHOOTING_REQUEST) != null
 
     /**
      * The shutter button held down or let go, as XApp sends it: half way first,
@@ -529,12 +538,11 @@ class CameraLinkService : Service() {
 
     /**
      * A round of time, and location when it is on, sent at once by hand; the
-     * regular rounds go on from it. Without the link it is woken instead.
+     * regular rounds go on from it. Offline requests are ignored.
      */
     fun syncNow(onDone: (() -> Unit)? = null) {
         main.post {
             if (!connected) {
-                wakeNow()
                 onDone?.invoke()
                 return@post
             }
@@ -688,28 +696,19 @@ class CameraLinkService : Service() {
         Diagnostics.note("Camera link closed ($status)")
         // A failed first attempt is common with Bluetooth LE; a camera still
         // advertising gets a few more before this gives up.
-        when {
-            // On its Wi-Fi the camera may drop Bluetooth; the service stays for
-            // the transfer, with the notification, and keeps trying to come back.
-            CameraPhotos.active -> {
-                startForegroundCompat(status())
-                main.postDelayed(reconnectLink, WIFI_RECONNECT_MS)
-            }
-            !wasConnected && attempts < MAX_ATTEMPTS && prefs.cameraNearby ->
-                main.postDelayed(reconnectLink, RETRY_DELAY_MS)
-            else -> stopSelf()
-        }
-    }
-
-    /**
-     * The link wanted back at once, from any thread: a transfer rejoining the
-     * camera's Wi-Fi needs Bluetooth to wake its access point first, and would
-     * otherwise wait out [WIFI_RECONNECT_MS].
-     */
-    fun wakeNow() {
-        main.post {
-            main.removeCallbacks(reconnectLink)
-            if (!ready && gatt == null) connect()
+        // A link that was up and dropped (the camera switched off) is never
+        // re-established on its own.
+        when (
+            LinkStartPolicy.afterLoss(
+                wasConnected = wasConnected,
+                attempts = attempts,
+                maxAttempts = MAX_ATTEMPTS,
+                wifiActive = CameraPhotos.active,
+            )
+        ) {
+            LinkStartPolicy.AfterLoss.HOLD -> startForegroundCompat(status())
+            LinkStartPolicy.AfterLoss.RETRY -> main.postDelayed(reconnectLink, RETRY_DELAY_MS)
+            LinkStartPolicy.AfterLoss.STOP -> stopSelf()
         }
     }
 
@@ -850,7 +849,6 @@ class CameraLinkService : Service() {
         private const val KNOWN_MAX_AGE_MS = 120_000L
         private const val PASSIVE_INTERVAL_MS = 10_000L
         private const val WIFI_TIMEOUT_MS = 20_000L
-        private const val WIFI_RECONNECT_MS = 15_000L
         private const val WIFI_LAUNCH_ATTEMPTS = 3
         private const val WIFI_RETRY_MS = 1_500L
         /** Android drops notification updates sent faster than a few a second. */
@@ -877,8 +875,15 @@ class CameraLinkService : Service() {
         fun currentSequenceState(): ShutterSequence.State = instance?.sequenceState ?: ShutterSequence.State.Idle
 
         /** False when Android does not let it start from the background, see FujifilmCamera.hasCompanion. */
-        fun start(context: Context): Boolean =
-            runCatching { context.startForegroundService(Intent(context, CameraLinkService::class.java)) }
+        fun start(context: Context, scannedBody: String? = null): Boolean =
+            runCatching {
+                val intent = Intent(context, CameraLinkService::class.java)
+                if (scannedBody != null) {
+                    intent.putExtra("scannedBody", scannedBody)
+                    intent.putExtra("scanTime", android.os.SystemClock.elapsedRealtime())
+                }
+                context.startForegroundService(intent)
+            }
                 .onFailure { Log.w(Prefs.TAG, "Could not start the camera link: ${it.message}") }
                 .isSuccess
 

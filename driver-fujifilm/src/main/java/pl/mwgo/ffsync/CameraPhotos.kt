@@ -51,6 +51,16 @@ object CameraPhotos {
     /** Called on the main thread whenever [state] changes or an import progresses. */
     var onChange: (() -> Unit)? = null
 
+    /** Extra main-thread observers of [onChange] events, for process-wide owners that must not steal [onChange]. */
+    val listeners = java.util.concurrent.CopyOnWriteArrayList<() -> Unit>()
+
+    /**
+     * True once the current session has listed every handle on the card, including the background
+     * backfill. A [State.Ready] listing may still be partial (newest first) until this turns true.
+     */
+    @Volatile var listingComplete: Boolean = false
+        private set
+
     var importing: Pair<Int, Int>? = null
         private set
 
@@ -69,13 +79,13 @@ object CameraPhotos {
     val active: Boolean
         get() = importing != null || state is State.Busy || state is State.Ready
 
-    /** Whether a bulk import, single-file download, or USB-C SD card import is actively running or queued. */
+    /** Whether a bulk import or single-file download is actively running or queued. */
     val hasActiveTransfer: Boolean
-        get() = downloading || importing != null || transfers > 0 || SdCardImporter.isRunning
+        get() = downloading || importing != null || transfers > 0
 
     /** Current state snapshot for [CameraTransferService]'s foreground notification. */
     fun transferSnapshot(): TransferNotificationModel.Snapshot =
-        SdCardImporter.transferSnapshot() ?: TransferNotificationModel.build(
+        TransferNotificationModel.build(
             downloading = downloading,
             importing = importing,
             progress = progress,
@@ -213,32 +223,10 @@ object CameraPhotos {
     /** Main thread: joins again since the last picture that came down whole. */
     private var reconnects = 0
     /** Main thread: until when a rejoin waits for Bluetooth to come back, 0 when not waiting. */
-    private var wakeDeadline = 0L
-
-    /**
-     * Joining again after a drop: Bluetooth woken first, as only it starts the
-     * camera's access point; without it the camera answers 0x2009. Waits for it
-     * a few seconds, polling on the main thread, before the saved Wi-Fi is tried.
-     */
-    private val rejoin = object : Runnable {
-        override fun run() {
-            val app = appContext ?: return
-            val link = CameraLinkService.instance
-            if (link != null && !link.ready && !stopping) {
-                val now = android.os.SystemClock.uptimeMillis()
-                if (wakeDeadline == 0L) {
-                    wakeDeadline = now + BLE_WAKE_WAIT_MS
-                    Diagnostics.note("Waking the camera over Bluetooth before joining again")
-                    link.wakeNow()
-                }
-                if (now < wakeDeadline) {
-                    main.postDelayed(this, BLE_WAKE_POLL_MS)
-                    return
-                }
-            }
-            wakeDeadline = 0L
-            start(app)
-        }
+    // A lost link may mean physical power-off. Only retry an already broadcasting AP.
+    private val rejoin = Runnable {
+        if (recovering && !stopping) appContext?.let { start(it, wifiOnly = true) }
+        else if (recovering) close()
     }
 
     // region Session
@@ -276,12 +264,12 @@ object CameraPhotos {
         joinRepoke = null
     }
 
-    private fun start(app: Context) {
+    private fun start(app: Context, wifiOnly: Boolean = false) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
             fail(app.getString(R.string.photos_needs_android_10))
             return
         }
-        val link = CameraLinkService.instance?.takeIf { it.ready }
+        val link = CameraLinkService.instance?.takeIf { !wifiOnly && it.ready }
         val saved = Prefs(app).cameraWifi.split('\n').takeIf { it.size == 3 }
             ?.let { (ssid, passphrase, bssid) -> CameraLinkService.Wifi(ssid, passphrase, bssid) }
         if (link == null && saved == null) {
@@ -557,6 +545,7 @@ object CameraPhotos {
         val ptpOpenMs = android.os.SystemClock.elapsedRealtime() - openStartMs
         Diagnostics.note("Camera session open in ${ptpOpenMs}ms")
         ptp = session
+        listingComplete = false
         activeSlot = 0
         lastInfoTarget = null
         deleteRefused = false
@@ -582,8 +571,10 @@ object CameraPhotos {
             Log.i(Prefs.TAG, "Camera events ${session.events()}")
             session.timeoutMs = REPLY_TIMEOUT_MS
             val pending = list(context, session, attempt)
-            deleteTrashed(context, session)
-            adoptCopies(context)
+            if (pending == null) {
+                deleteTrashed(context, session)
+                adoptCopies(context)
+            }
             remember(context)
             if (pending == null) {
                 pruneMissingLocalCopies(context, force = true)
@@ -599,6 +590,7 @@ object CameraPhotos {
         }
         main.post {
             if (attempt != generation) return@post
+            listingComplete = backfill == null
             ready(context)
             if (backfill != null) {
                 // Delay backfill start slightly so the grid's visible GetThumb requests
@@ -1210,7 +1202,6 @@ object CameraPhotos {
             if (attempt != generation || ptp !== session) return@onWorker
             if (changedAny) {
                 publishListing(context, state.address, state.handles, state.answered, state.primarySlot)
-                adoptCopies(context)
                 remember(context)
                 main.post {
                     if (attempt != generation) return@post
@@ -1228,7 +1219,11 @@ object CameraPhotos {
                 scheduleOrphanCacheCleanup(context)
                 val totalMs = android.os.SystemClock.elapsedRealtime() - state.startedAtMs
                 Diagnostics.note("Backfill complete in ${totalMs}ms (${state.answered.size} listed): ${state.reader.summary()}")
-                main.post { if (attempt == generation) changed() }
+                main.post {
+                    if (attempt != generation) return@post
+                    listingComplete = true
+                    changed()
+                }
             }
         }
     }
@@ -1277,8 +1272,10 @@ object CameraPhotos {
                 filtered
             }
         } ?: return emptyList()
-        return json.keys().asSequence().map { key ->
-            val entry = json.getJSONObject(key)
+        return json.keys().asSequence().map { stored ->
+            val entry = json.getJSONObject(stored)
+            // A listing stored before keys had their card has the card beside: exact, not guessed.
+            val key = FujiPhotoKey.withSlot(stored, entry.optInt("slot", 0))
             Photo(
                 key = key,
                 handle = null,
@@ -1440,7 +1437,10 @@ object CameraPhotos {
     private fun adoptCopies(context: Context) {
         val history = History(context)
         val address = Prefs(context).cameraAddress
-        val unknown = cameraPhotos.filter { !history.knows(key(address, it)) }
+        val counts = cameraPhotos.groupingBy { FujiPhotoKey.base(key(address, it)) }.eachCount()
+        val unknown = cameraPhotos.filter {
+            counts[FujiPhotoKey.base(key(address, it))] == 1 && !history.knows(key(address, it))
+        }
         if (unknown.isEmpty()) return
         val window = CameraWifiPlan.adoptDateWindow(unknown.map { taken(it.captureDate) }, SAME_PICTURE_MS)
         val selection = window?.let { "${MediaStore.MediaColumns.DATE_TAKEN} >= ? AND ${MediaStore.MediaColumns.DATE_TAKEN} <= ?" }
@@ -1455,13 +1455,13 @@ object CameraPhotos {
             runCatching {
                 context.contentResolver.query(
                     collection,
-                    arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DISPLAY_NAME, MediaStore.MediaColumns.DATE_TAKEN),
+                    arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DISPLAY_NAME, MediaStore.MediaColumns.DATE_TAKEN, MediaStore.MediaColumns.SIZE),
                     selection, selectionArgs, null,
                 )?.use { cursor ->
                     while (cursor.moveToNext()) {
                         val name = cursor.getString(1) ?: continue
                         val uri = android.content.ContentUris.withAppendedId(collection, cursor.getLong(0))
-                        onPhone.getOrPut(stem(name)) { mutableListOf() } += Copy(uri, name, cursor.getLong(2))
+                        onPhone.getOrPut(stem(name)) { mutableListOf() } += Copy(uri, name, cursor.getLong(2), cursor.getLong(3))
                     }
                 }
             }.onFailure { Log.w(Prefs.TAG, "Could not look for the camera's pictures on the phone", it) }
@@ -1470,9 +1470,10 @@ object CameraPhotos {
             val taken = taken(info.captureDate)
             // DSCF2255.RAF and DSCF2255.JPG share a stem: a raw is found only as a raw, a JPEG never as one.
             val copy = onPhone[stem(info.filename)]
-                ?.filter { it.taken > 0 && kotlin.math.abs(it.taken - taken) <= SAME_PICTURE_MS && FujiPtp.isRawName(it.name) == info.isRaw }
-                // The original ahead of an edited copy, then the nearest in time.
-                ?.minWithOrNull(compareBy<Copy> { !it.name.equals(info.filename, ignoreCase = true) }.thenBy { kotlin.math.abs(it.taken - taken) })
+                ?.singleOrNull {
+                    it.size > 0 && it.size == info.size.toLong() && it.name.equals(info.filename, ignoreCase = true) &&
+                        it.taken > 0 && kotlin.math.abs(it.taken - taken) <= SAME_PICTURE_MS
+                }
                 ?: return@mapNotNull null
             History.Entry(key(address, info), copy.uri, info.filename, taken)
         }
@@ -1492,7 +1493,7 @@ object CameraPhotos {
         )
     }
 
-    private class Copy(val uri: Uri, val name: String, val taken: Long)
+    private class Copy(val uri: Uri, val name: String, val taken: Long, val size: Long)
 
     private fun stem(name: String): String = CameraListing.stem(name)
 
@@ -1505,10 +1506,9 @@ object CameraPhotos {
         // The card is protected unless deleting from it was allowed in the settings.
         if (!Prefs(context).cameraDeleteAllowed) return
         val history = History(context)
-        val trashed = history.toDelete()
-        if (trashed.isEmpty()) return
+        if (history.toDelete().isEmpty()) return
         val address = Prefs(context).cameraAddress
-        val gone = cameraPhotos.filter { key(address, it) in trashed }.sortedBy { it.slot }
+        val gone = cameraPhotos.filter { history.deletesFromCard(key(address, it)) }.sortedBy { it.slot }
         for ((index, info) in gone.withIndex()) {
             if (index % LIST_PROGRESS_EVERY == 0) {
                 val detail = context.getString(R.string.photos_step_delete_count, index, gone.size)
@@ -1618,7 +1618,7 @@ object CameraPhotos {
 
     /**
      * The dead session let go, keeping the phone awake and what waits for it,
-     * then after a short pause started over from Bluetooth. Partial files stay.
+     * then after a short pause retried using saved Wi-Fi only. Partial files stay.
      */
     private fun reconnect(decision: CameraTransfer.Decision.Reconnect, cause: Throwable?) {
         val app = appContext ?: return
@@ -1636,7 +1636,6 @@ object CameraPhotos {
 
     private fun endRecovery() {
         main.removeCallbacks(rejoin)
-        wakeDeadline = 0L
         recovering = false
         reconnects = 0
     }
@@ -1659,6 +1658,7 @@ object CameraPhotos {
         main.removeCallbacks(rest)
         val session = ptp
         ptp = null
+        listingComplete = false
         onWorker { if (dropped) session?.abort() else session?.close() }
         networkCallback?.let { callback ->
             runCatching { appContext?.getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(callback) }
@@ -1707,21 +1707,16 @@ object CameraPhotos {
         wakeLock = null
     }
 
-    /** Set while the viewer is open: the camera stays on its Wi-Fi a while longer for the next picture. */
+    /** Foreground gallery or control window retains the explicitly opened connection. */
     var held = false
         set(value) {
             field = value
             if (state is State.Ready) scheduleRest()
         }
 
-    /**
-     * The camera stays black on its Wi-Fi until the session ends, and the phone
-     * leaves its own Wi-Fi, and with it the internet, to join the camera's. So the
-     * session ends soon after the last use, even with the viewer still open.
-     */
     private fun scheduleRest() {
         main.removeCallbacks(rest)
-        if (importing == null && transfers == 0 && !recovering) main.postDelayed(rest, if (held) HELD_REST_MS else REST_MS)
+        if (!held && importing == null && transfers == 0 && !recovering) main.postDelayed(rest, REST_MS)
     }
 
     private fun update(new: State) {
@@ -1736,6 +1731,7 @@ object CameraPhotos {
 
     private fun changed() {
         onChange?.invoke()
+        listeners.forEach { runCatching { it() } }
         CameraLinkService.instance?.photosChanged()
         appContext?.let { CameraTransferService.sync(it, fromProgress = false) }
     }
@@ -1753,22 +1749,24 @@ object CameraPhotos {
     /** The camera's pictures with what was imported before, newest first. */
     fun photos(context: Context): List<Photo> {
         pruneMissingLocalCopies(context, force = false)
-        val store = History(context)
         val address = Prefs(context).cameraAddress
-        val listed = if (state is State.Ready) {
+        val live = state is State.Ready
+        val bare = if (live) {
             cameraPhotos.map { info ->
-                val key = key(address, info)
-                Photo(key, info.handle, info.filename, taken(info.captureDate), store.uri(key), info.size, info.slot)
+                Photo(key(address, info), info.handle, info.filename, taken(info.captureDate), null, info.size, info.slot)
             }
         } else {
-            remembered(context).map { it.copy(uri = store.uri(it.key)) }
+            remembered(context)
         }
-        val trashed = store.trashed()
-        val onCamera = listed
-            .filter { it.key !in trashed }
+        var store = History(context, bare.map { it.key })
+        // Only a complete listing tells that a date and name is on one card alone.
+        if (live && listingComplete && store.migrate() > 0) store = History(context, bare.map { it.key })
+        val listed = bare.map { it.copy(uri = store.uri(it.key)) }
+        val onCamera = listed.filter { !store.isTrashed(it.key) }
         val keys = onCamera.map { it.key }.toSet()
+        val aliased = store.aliased().toSet()
         val onlyHere = store.all()
-            .filterKeys { it !in keys && PhotoCachePolicy.keyBelongsToCamera(it, address) }
+            .filterKeys { it !in keys && it !in aliased && PhotoCachePolicy.keyBelongsToCamera(it, address) }
             .map { (key, entry) ->
                 Photo(key, null, entry.optString("name"), takenOf(key, entry), Uri.parse(entry.optString("uri")))
             }
@@ -1786,8 +1784,8 @@ object CameraPhotos {
     fun importNew(context: Context, previewsFirst: Boolean = false, done: (imported: Int, stopped: Boolean) -> Unit) {
         val app = context.applicationContext
         enqueue(app, previewsFirst, leave = true, done) { onCamera ->
-            val deletedHere = History(app).skipped()
-            onCamera.filter { it.uri == null && it.key !in deletedHere }.map { it.key }
+            val history = History(app, onCamera.map { it.key })
+            onCamera.filter { it.uri == null && !history.skipsImport(it.key) }.map { it.key }
         }
     }
 
@@ -1799,7 +1797,9 @@ object CameraPhotos {
      */
     fun importKeys(context: Context, keys: List<String>, done: (imported: Int, stopped: Boolean) -> Unit) {
         enqueue(context.applicationContext, previewsFirst = false, leave = false, done) { onCamera ->
-            CameraTransfer.pending(keys, onCamera.filter { it.uri == null }.map { it.key }.toSet())
+            // Keys of an older form are taken only where they match one listed picture.
+            val remapped = FujiPhotoKey.remap(keys, onCamera.map { it.key })
+            CameraTransfer.pending(keys.map { remapped[it] ?: it }, onCamera.filter { it.uri == null }.map { it.key }.toSet())
         }
     }
 
@@ -2152,6 +2152,8 @@ object CameraPhotos {
      * key, it is what the raw shows from then on, tile or not.
      */
     private val previewBatchCounter = java.util.concurrent.atomic.AtomicLong()
+
+    fun previewSiblings(photos: List<Photo>): Map<String, Photo> = CameraListing.siblings(photos)
 
     /** Allocates a monotonically increasing batch id for a screenful of grid tile requests. */
     fun nextPreviewBatch(): Long = previewBatchCounter.incrementAndGet()
@@ -2617,7 +2619,7 @@ object CameraPhotos {
                 // Brought down meanwhile, as a picture opened during an import is.
                 History(context).uri(photo.key)?.let { return@runCatching it }
                 // Thrown away while it waited: not brought down at all.
-                if (photo.key in History(context).trashed()) return@runCatching null
+                if (History(context).isTrashed(photo.key)) return@runCatching null
                 if ((stoppable && stopping) || cancelled()) throw java.util.concurrent.CancellationException("stopped")
                 // Its handle may name another picture in a later session.
                 if (issued != generation) throw java.io.IOException("session ended")
@@ -2735,10 +2737,13 @@ object CameraPhotos {
             val resolver = context.contentResolver
             val uri = insert(context, info, values)
             try {
-                resolver.openOutputStream(uri)!!.use { out -> part.inputStream().use { it.copyTo(out, FujiPtp.CHUNK) } }
+                val copied = resolver.openOutputStream(uri)!!.use { out -> part.inputStream().use { it.copyTo(out, FujiPtp.CHUNK) } }
+                if (copied <= 0 || copied != part.length() || (info.size > 0 && copied != info.size.toLong()))
+                    throw java.io.IOException("Incomplete camera file")
                 // Before the gallery sees it: its place put right where the camera's was stale. Never a raw's: ExifInterface would rewrite it.
                 if (!info.isVideo && !info.isRaw) PhotoPlace.correct(context, uri, info.filename)
-                resolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
+                if (resolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null) != 1)
+                    throw java.io.IOException("Could not publish camera file")
             } catch (error: Exception) {
                 resolver.delete(uri, null, null)
                 throw error
@@ -2746,7 +2751,7 @@ object CameraPhotos {
             part.delete()
             val key = key(prefs.cameraAddress, info)
             val history = History(context)
-            if (key in history.trashed()) {
+            if (history.isTrashed(key)) {
                 // Thrown away while it came down: its copy goes to the trash too, not back among the pictures.
                 val kept = runCatching {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -2798,93 +2803,6 @@ object CameraPhotos {
             ?: throw IllegalStateException("MediaStore refused ${info.filename}")
     }
 
-    /**
-     * Inserts a pending MediaStore entry for an externally imported file (e.g. USB-C SD reader),
-     * routing videos to Video, JPEGs/HIFs to Pictures/<camera>, and RAFs to Pictures/<camera>
-     * with automatic Download/<camera> fallback.
-     */
-    internal fun insertExternal(context: Context, filename: String, takenMs: Long): Uri {
-        val values = ContentValues().apply {
-            put(MediaStore.MediaColumns.DISPLAY_NAME, filename)
-            put(MediaStore.MediaColumns.MIME_TYPE, SdImportPolicy.mimeType(filename))
-            put(MediaStore.MediaColumns.RELATIVE_PATH, FujifilmCamera.picturesFolder(context))
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                put(MediaStore.MediaColumns.IS_PENDING, 1)
-            }
-            if (takenMs > 0L) put(MediaStore.MediaColumns.DATE_TAKEN, takenMs)
-        }
-        val resolver = context.contentResolver
-        if (SdImportPolicy.isVideo(filename)) {
-            return resolver.insert(MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), values)
-                ?: throw IllegalStateException("MediaStore refused $filename")
-        }
-        val pictures = MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-        if (!SdImportPolicy.isRaw(filename)) {
-            return resolver.insert(pictures, values)
-                ?: throw IllegalStateException("MediaStore refused $filename")
-        }
-        val uri = try {
-            resolver.insert(pictures, values)
-        } catch (error: IllegalArgumentException) {
-            Log.w(Prefs.TAG, "Pictures refused $filename: ${error.message}")
-            null
-        }
-        if (uri != null) return uri
-        values.put(MediaStore.MediaColumns.RELATIVE_PATH, FujifilmCamera.downloadsFolder(context))
-        val downloads = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-        } else pictures
-        return resolver.insert(downloads, values)
-            ?: throw IllegalStateException("MediaStore refused $filename")
-    }
-
-    /** Registers an externally imported file in [History] so it appears immediately in the gallery. */
-    internal fun registerExternalImport(context: Context, key: String, uri: Uri, filename: String, takenMs: Long) {
-        History(context.applicationContext).add(key, uri, filename, takenMs)
-    }
-
-    /**
-     * Queries MediaStore for existing `lowercaseName:size` signatures inside the active camera's
-     * folders (`Pictures/<camera>` and `Download/<camera>`) so USB-C SD imports skip duplicates.
-     */
-    internal fun existingMediaSignatures(context: Context): Set<String> {
-        val signatures = HashSet<String>()
-        val picturesRel = FujifilmCamera.picturesFolder(context)
-        val downloadsRel = FujifilmCamera.downloadsFolder(context)
-        val resolver = context.contentResolver
-        val projection = arrayOf(
-            MediaStore.MediaColumns.DISPLAY_NAME,
-            MediaStore.MediaColumns.SIZE,
-        )
-        fun collect(collection: Uri, relPath: String) {
-            runCatching {
-                val selection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    "${MediaStore.MediaColumns.RELATIVE_PATH} = ? OR ${MediaStore.MediaColumns.RELATIVE_PATH} = ?"
-                } else null
-                val args = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    arrayOf(relPath, "$relPath/")
-                } else null
-                resolver.query(collection, projection, selection, args, null)?.use { cursor ->
-                    val nameIdx = cursor.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
-                    val sizeIdx = cursor.getColumnIndex(MediaStore.MediaColumns.SIZE)
-                    while (cursor.moveToNext()) {
-                        val name = if (nameIdx >= 0) cursor.getString(nameIdx).orEmpty() else ""
-                        val size = if (sizeIdx >= 0) cursor.getLong(sizeIdx) else 0L
-                        if (name.isNotEmpty() && size > 0L) {
-                            signatures += SdImportPolicy.dedupKey(name, size)
-                        }
-                    }
-                }
-            }
-        }
-        collect(MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), picturesRel)
-        collect(MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), picturesRel)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            collect(MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), downloadsRel)
-        }
-        return signatures
-    }
-
     /** Where a download is kept until whole; ones left over a week are given up. */
     private fun partFile(context: Context, key: String): File {
         val folder = File(context.cacheDir, PARTS_DIR).apply { mkdirs() }
@@ -2893,8 +2811,16 @@ object CameraPhotos {
         return File(folder, "${key.hashCode()}.part")
     }
 
-    /** What makes a picture the same one again, as XApp keys it: date and file name, per camera. */
-    private fun key(address: String, info: FujiPtp.ObjectInfo) = "$address|${info.captureDate}|${info.filename}"
+    /** What makes a picture the same one again: date and file name, per camera and card, see [FujiPhotoKey]. */
+    private fun key(address: String, info: FujiPtp.ObjectInfo) =
+        FujiPhotoKey.of(address, info.captureDate, info.filename, info.slot)
+
+    /** Keys of what the camera lists now, or listed last while it is not linked. */
+    private fun currentKeys(context: Context): List<String> {
+        if (state !is State.Ready) return remembered(context).map { it.key }
+        val address = Prefs(context).cameraAddress
+        return cameraPhotos.map { key(address, it) }
+    }
 
     /**
      * "20261101T105400" in UTC: the camera's EXIF has the same moment in its
@@ -2914,16 +2840,55 @@ object CameraPhotos {
 
     /** From the camera's own date in the key where there is one: what was stored before was read as local time. */
     private fun takenOf(key: String, entry: JSONObject): Long =
-        key.split('|').takeIf { it.size == 3 }?.get(1)?.let(::taken)?.takeIf { it > 0 } ?: entry.optLong("taken")
+        FujiPhotoKey.captureDate(key)?.let(::taken)?.takeIf { it > 0 } ?: entry.optLong("taken")
 
     /** What was imported, and where it went, so nothing is imported twice. */
-    private class History(context: Context) {
+    /**
+     * Keys asked of it are of what is listed against [current] (the live listing
+     * unless given): a record stored under an older key form stands for one
+     * only by [FujiPhotoKey.resolve].
+     */
+    private class History(context: Context, current: Collection<String>? = null) {
         private val file = File(context.filesDir, "camera-photos.json")
         // Read off the main thread for the gallery too, never halfway through a write.
         private val json = runCatching { JSONObject(synchronized(CameraPhotos) { file.readText() }) }.getOrDefault(JSONObject())
+        private val resolution by lazy {
+            FujiPhotoKey.resolve(json.keys().asSequence().toHashSet(), current ?: currentKeys(context))
+        }
+
+        /** The stored key standing for the listed [key], if any. */
+        fun storedKey(key: String): String? = if (json.has(key)) key else resolution.alias[key]
+
+        private fun entry(key: String): JSONObject? = storedKey(key)?.let(json::optJSONObject)
+
+        /** Stored keys standing for a listed picture under another key. */
+        fun aliased(): Collection<String> = resolution.alias.values
 
         fun uri(key: String): Uri? =
-            json.optJSONObject(key)?.takeUnless { it.optBoolean("trashed") }?.takeIf { it.has("uri") }?.optString("uri")?.let(Uri::parse)
+            entry(key)?.takeUnless { it.optBoolean("trashed") }?.takeIf { it.has("uri") }?.optString("uri")?.let(Uri::parse)
+
+        fun isTrashed(key: String): Boolean = entry(key)?.optBoolean("trashed") == true
+
+        /** Not to be brought down by an import: deleted from the phone before, or its record could be another card's. */
+        fun skipsImport(key: String): Boolean = key in resolution.blocked || entry(key)?.optBoolean("skipped") == true
+
+        /** Thrown away and to go off the card: never on a record that could be another card's. */
+        fun deletesFromCard(key: String): Boolean =
+            FujiPhotoKey.isSlotted(key) && json.optJSONObject(key)?.let { it.optBoolean("trashed") && !it.optBoolean("keepOnCard") } == true
+
+        /** Rewrites each record matched uniquely under an older key to its listed key; only on a complete listing. */
+        fun migrate(): Int {
+            val moves = resolution.alias.filter { (now, old) -> !json.has(now) && json.optJSONObject(old)?.optBoolean("trashed") == false }
+            if (moves.isEmpty()) return 0
+            moves.forEach { (now, old) -> json.put(now, json.getJSONObject(old)); json.remove(old) }
+            synchronized(CameraPhotos) { file.writeText(json.toString()) }
+            return moves.size
+        }
+
+        /** Before writing [key]: its older-form record goes, so one picture has one record. */
+        private fun dropAlias(key: String) {
+            if (!json.has(key)) resolution.alias[key]?.let(json::remove)
+        }
 
         /** The copies on the phone. */
         fun all(): Map<String, JSONObject> = json.keys().asSequence().associateWith { json.getJSONObject(it) }
@@ -2947,6 +2912,7 @@ object CameraPhotos {
 
         /** [uri] is the copy in the phone's trash, kept so it can be restored; [keepOnCard] leaves the camera's original alone. */
         fun trash(key: String, name: String, taken: Long, uri: Uri?, keepOnCard: Boolean = false) {
+            dropAlias(key)
             val entry = JSONObject().put("trashed", true).put("name", name).put("taken", taken)
             uri?.let { entry.put("uri", it.toString()) }
             if (keepOnCard) entry.put("keepOnCard", true)
@@ -2959,8 +2925,9 @@ object CameraPhotos {
 
         /** Deleted from the camera's card: still remembered while its copy is in the phone's trash. */
         fun offCard(key: String) {
-            if (json.optJSONObject(key)?.has("uri") == true) return
-            remove(key)
+            val stored = storedKey(key) ?: return
+            if (json.optJSONObject(stored)?.has("uri") == true) return
+            remove(stored)
         }
 
         fun remove(key: String) {
@@ -2974,10 +2941,13 @@ object CameraPhotos {
          */
         fun reconcileMissing(missingKeys: List<String>, onAnyCard: Set<String>): Int {
             var changedCount = 0
+            val onAnyCardBases = onAnyCard.mapTo(HashSet(), FujiPhotoKey::base)
             for (key in missingKeys) {
                 val entry = json.optJSONObject(key) ?: continue
                 if (entry.optBoolean("trashed")) continue
-                when (PhotoCachePolicy.reconcileMissingLocal(key in onAnyCard)) {
+                // A record of an older key form is on the card if its date and name are: kept, not imported again.
+                val onCard = key in onAnyCard || FujiPhotoKey.base(key) in onAnyCardBases
+                when (PhotoCachePolicy.reconcileMissingLocal(onCard)) {
                     PhotoCachePolicy.MissingLocalAction.MARK_SKIPPED -> {
                         val name = entry.optString("name")
                         val taken = entry.optLong("taken")
@@ -2995,8 +2965,8 @@ object CameraPhotos {
 
         class Entry(val key: String, val uri: Uri?, val name: String, val taken: Long)
 
-        /** Imported, or thrown away: either way it is not imported again. */
-        fun knows(key: String): Boolean = json.has(key)
+        /** Imported, or thrown away, or its record could be another card's: not imported again. */
+        fun knows(key: String): Boolean = storedKey(key) != null || key in resolution.blocked
 
         fun addAll(entries: List<Entry>) {
             if (entries.isEmpty()) return
@@ -3005,6 +2975,7 @@ object CameraPhotos {
         }
 
         fun add(key: String, uri: Uri, name: String, taken: Long) {
+            dropAlias(key)
             json.put(key, JSONObject().put("uri", uri.toString()).put("name", name).put("taken", taken))
             synchronized(CameraPhotos) { file.writeText(json.toString()) }
         }
@@ -3024,7 +2995,6 @@ object CameraPhotos {
     private const val SAVED_JOIN_TIMEOUT_MS = 30_000
     private const val CONNECT_WINDOW_MS = 30_000L
     private const val REST_MS = 20_000L
-    private const val HELD_REST_MS = 90_000L
     private const val LISTING_FILE = "camera-listing.json"
     private const val SYNCS_FILE = "camera-syncs.json"
     private const val SYNCS_KEPT = 3
@@ -3052,8 +3022,6 @@ object CameraPhotos {
     private const val REPLY_TIMEOUT_MS = 15_000
     private const val LIST_PROGRESS_EVERY = 25
     /** How long a rejoin waits for Bluetooth to wake the camera's Wi-Fi, and how often it looks. */
-    private const val BLE_WAKE_WAIT_MS = 6_000L
-    private const val BLE_WAKE_POLL_MS = 250L
     private const val PROGRESS_EVERY_MS = 300L
     /**
      * A copy on the phone with the camera's file name taken this close to the

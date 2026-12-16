@@ -1,0 +1,3 @@
+<resources>
+    <string name="only_sync_pending">Sync %1$d queued files and disconnect</string>
+</resources>

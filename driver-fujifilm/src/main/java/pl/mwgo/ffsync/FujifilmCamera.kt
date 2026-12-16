@@ -16,7 +16,6 @@ import android.content.Context
 import android.content.Intent
 import android.os.Handler
 import android.os.Looper
-import android.os.SystemClock
 import android.util.Log
 import androidx.core.app.NotificationCompat
 
@@ -73,10 +72,6 @@ object FujifilmCamera {
     var onCameraChanged: ((address: String, name: String) -> Unit)? = null
 
     private val main = Handler(Looper.getMainLooper())
-    private var pendingRestart: Runnable? = null
-
-    @Volatile
-    private var lastAutoSwitchMs = 0L
 
     /**
      * Whether the camera at [address] (defaults to the active camera) is this
@@ -95,13 +90,16 @@ object FujifilmCamera {
         }.getOrDefault(false)
     }
 
-    /** Where the camera's photos are imported to, "Pictures/X-E5/". */
-    fun picturesFolder(context: Context): String =
-        "Pictures/${Prefs(context).cameraName.ifEmpty { context.getString(R.string.camera_default_name) }}/"
+    /** Same-model bodies must not share a destination. */
+    private fun bodyFolder(context: Context): String {
+        val prefs = Prefs(context)
+        val suffix = prefs.cameraAddress.filter { it.isLetterOrDigit() }.uppercase(java.util.Locale.ROOT)
+        val model = prefs.cameraName.replace(Regex("[^A-Za-z0-9 _.-]"), "_").trim('.', ' ').take(42)
+        return "OpticLink/FUJIFILM/${model.ifBlank { "Camera" }}-$suffix/"
+    }
 
-    /** For a raw the pictures collection will not take. */
-    fun downloadsFolder(context: Context): String =
-        "Download/${Prefs(context).cameraName.ifEmpty { context.getString(R.string.camera_default_name) }}/"
+    fun picturesFolder(context: Context): String = "Pictures/${bodyFolder(context)}"
+    fun downloadsFolder(context: Context): String = "Download/${bodyFolder(context)}"
 
     /** How the camera knows this phone: written at every connection and sent when joining its Wi-Fi. */
     fun phoneName(context: Context): String = FujifilmNames.sanitizePhoneName(
@@ -158,8 +156,9 @@ object FujifilmCamera {
 
     /**
      * Switches the active camera cleanly: closes any previous Wi-Fi session,
-     * updates the active camera in [Prefs], re-arms background watching,
-     * restarts [CameraLinkService] on the new camera, and notifies UI listeners.
+     * updates the active camera in [Prefs], re-arms background watching, ends
+     * the old body's [CameraLinkService] and notifies UI listeners. It never
+     * connects to the new body: the caller starts the link when the user asks.
      */
     fun switchCamera(
         context: Context,
@@ -189,34 +188,18 @@ object FujifilmCamera {
         if (CameraPhotos.active) CameraPhotos.close()
         CameraAutoConnect.stop()
         hide(app)
-        pendingRestart?.let(main::removeCallbacks)
-        pendingRestart = null
 
         prefs.cameraAddress = normalized
         prefs.cameraName = resolvedName
         if (enable) prefs.cameraEnabled = true
         if (auto) {
-            lastAutoSwitchMs = SystemClock.elapsedRealtime()
             prefs.setNearbyFor(normalized, true)
             prefs.setLastSeenFor(normalized, System.currentTimeMillis())
         }
         Diagnostics.note("Switched active camera to $resolvedName (${if (auto) "auto" else "manual"})")
         watch(app)
-
-        val startNew = Runnable {
-            pendingRestart = null
-            if (isWatched(app)) {
-                CameraLinkService.start(app)
-                CameraAutoConnect.startIfNeeded(app)
-            }
-        }
-        if (CameraLinkService.running) {
-            CameraLinkService.stop(app)
-            pendingRestart = startNew
-            main.postDelayed(startNew, LINK_RESTART_MS)
-        } else {
-            startNew.run()
-        }
+        // The old body's link ends; the new one is connected only when the caller starts it.
+        if (CameraLinkService.running) CameraLinkService.stop(app)
 
         main.post { onCameraChanged?.invoke(normalized, resolvedName) }
         return true
@@ -225,7 +208,7 @@ object FujifilmCamera {
     /**
      * Processes a power-on / power-off sighting from BLE background scan,
      * foreground scan, CompanionDeviceService, or ACL connect/disconnect.
-     * Updates that specific camera's presence state and auto-switches if eligible.
+     * Updates that specific camera's presence state only; never switches or connects.
      */
     fun handleCameraSighting(
         context: Context,
@@ -254,40 +237,29 @@ object FujifilmCamera {
             return false
         }
 
-        val isPairedCamera = paired != null && FujifilmNames.looksLikeCamera(resolvedName)
-        if (!nearby || !isPairedCamera) return false
-
-        val shouldSwitch = MultiCameraPolicy.shouldAutoSwitch(
-            autoSwitchEnabled = prefs.autoSwitchCamera,
-            cameraEnabled = prefs.cameraEnabled,
-            activeAddress = prefs.cameraAddress,
-            candidateAddress = normalized,
-            candidateIsPairedCamera = true,
-            activeBleReady = CameraLinkService.instance?.ready == true,
-            wifiActive = CameraPhotos.active,
-            sequenceRunning = CameraLinkService.currentSequenceState() is ShutterSequence.State.Running,
-            nowMs = SystemClock.elapsedRealtime(),
-            lastAutoSwitchMs = lastAutoSwitchMs,
-        )
-        if (!shouldSwitch) {
-            Log.i(Prefs.TAG, "Paired camera $resolvedName powered on, keeping active ${prefs.cameraName}")
-            return false
-        }
-        return switchCamera(app, normalized, resolvedName, auto = true)
+        // Another paired body powering on is only noted: switching to it, and
+        // connecting, is the user's call.
+        return false
     }
 
     /**
-     * Brings the notification, and the link that sends the location and time,
-     * in line with what is known about the camera now.
+     * Brings the notification in line with what is known about the camera now.
+     * Presence never starts the link; only [startLink], passed by an explicit
+     * user action, may. A running link ends itself when the camera goes.
      */
-    fun refresh(context: Context, startLink: Boolean = true) {
-        if (isWatched(context) && isOn(context)) {
-            val linked = CameraLinkService.running ||
-                (startLink && Permissions.hasBluetoothConnect(context) && CameraLinkService.start(context))
-            if (!linked) show(context)
-        } else {
-            hide(context)
-            if (CameraLinkService.running) CameraLinkService.stop(context)
+    fun refresh(context: Context, startLink: Boolean = false) {
+        val running = CameraLinkService.running
+        when (LinkStartPolicy.refresh(isWatched(context), isOn(context), running)) {
+            LinkStartPolicy.Refresh.NONE -> Unit
+            LinkStartPolicy.Refresh.SHOW -> {
+                val linked = startLink && Permissions.hasBluetoothConnect(context) && CameraLinkService.start(context)
+                if (!linked) show(context)
+            }
+            LinkStartPolicy.Refresh.HIDE -> hide(context)
+            LinkStartPolicy.Refresh.STOP -> {
+                hide(context)
+                CameraLinkService.stop(context)
+            }
         }
     }
 
@@ -487,7 +459,6 @@ object FujifilmCamera {
     private const val REQUEST_SCAN = 41
     const val NOTIFICATION_ID = 40
     private const val REQUEST_OPEN = 40
-    private const val LINK_RESTART_MS = 500L
     private const val XAPP_PACKAGE = "com.fujifilm.xapp"
 }
 

@@ -42,8 +42,14 @@ class ConnectionCoordinatorTest {
         assertTrue(CameraBrand.LUMIX.supports(CameraCapability.TOUCH_AF))
         assertFalse(CameraBrand.LUMIX.supports(CameraCapability.FILM_SIM))
 
-        assertTrue(CameraBrand.USB_CARD.supports(CameraCapability.USB_SD_IMPORT))
-        assertFalse(CameraBrand.USB_CARD.supports(CameraCapability.WIFI_PTP))
+        assertEquals(setOf(CameraBrand.FUJIFILM, CameraBrand.LUMIX), CameraBrand.entries.toSet())
+    }
+
+    @Test
+    fun retiredSourceFallsBackToPairedCameraSelection() {
+        assertNull(CameraBrand.fromId("usb_card"))
+        assertNull(CameraBrand.fromId(null))
+        CameraBrand.entries.forEach { assertEquals(it, CameraBrand.fromId(it.id)) }
     }
 
     @Test

@@ -170,7 +170,7 @@
         </LinearLayout>
     </androidx.core.widget.NestedScrollView>
 
-    <!-- Over the tiles: back home, the gallery and its count beside the camera's link, SD import and settings, then the filter pills. -->
+    <!-- Over the tiles: back home, the gallery and its count beside the camera's link and settings, then the filter pills. -->
     <LinearLayout
         android:id="@+id/gridTopBar"
         android:layout_width="match_parent"
@@ -236,19 +236,6 @@
                 android:layout_height="40dp"
                 android:layout_marginStart="6dp"
                 android:layout_marginEnd="6dp" />
-
-            <ImageButton
-                android:id="@+id/navSdImport"
-                android:layout_width="44dp"
-                android:layout_height="44dp"
-                android:layout_marginEnd="6dp"
-                android:background="@drawable/bg_round_translucent"
-                android:contentDescription="@string/sd_import_button"
-                android:padding="11dp"
-                android:scaleType="fitCenter"
-                android:src="@drawable/ic_sd_card"
-                android:tooltipText="@string/sd_import_button"
-                app:tint="#FFFFFFFF" />
 
             <ImageButton
                 android:id="@+id/navSettings"

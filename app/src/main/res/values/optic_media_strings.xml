@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="optic_media_share_title">Share</string>
+    <string name="optic_media_share_original">Original</string>
+    <string name="optic_media_share_copy">Share copy</string>
+    <string name="optic_media_save_copy">Save as copy</string>
+    <string name="optic_media_saving">Saving…</string>
+    <string name="optic_media_saved_copy">Copy saved to Pictures/OpticLink/Edits</string>
+    <string name="optic_media_save_failed">Could not save the copy</string>
+    <string name="optic_media_edit">Edit</string>
+    <string name="optic_media_crop">Crop</string>
+    <string name="optic_media_reset">Reset</string>
+    <string name="optic_media_strength">Strength</string>
+    <string name="optic_media_exposure">Exposure</string>
+    <string name="optic_media_frame">Frame</string>
+    <string name="optic_media_frame_none">None</string>
+    <string name="optic_media_frame_light">Light</string>
+    <string name="optic_media_frame_dark">Dark</string>
+    <string name="optic_media_play">Play</string>
+    <string name="optic_media_raw_note">RAW is kept and shared untouched. Edit its JPEG twin instead.</string>
+    <string name="optic_media_video_note">Video plays in the system player.</string>
+    <string name="optic_media_original_note">Edits are saved as a new copy. The original stays intact.</string>
+    <string name="optic_media_raw_no_preview">No preview for this RAW</string>
+    <string name="optic_media_preview_failed">Preview unavailable</string>
+    <string name="optic_media_select_hint">Long-press to select</string>
+    <string name="optic_media_selected">%1$d selected</string>
+    <string name="optic_media_share_n">Share %1$d</string>
+    <string name="optic_media_load_more">Load more</string>
+    <string name="optic_media_list_failed">Could not read the camera\'s card</string>
+    <string name="optic_media_retry">Retry</string>
+    <string name="optic_preview_offline">No cached preview · Back to album</string>
+    <string name="optic_preview_error">Preview unavailable</string>
+</resources>

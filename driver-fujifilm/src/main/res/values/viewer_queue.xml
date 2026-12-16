@@ -1,0 +1,6 @@
+<resources>
+    <string name="viewer_queue_add">Queue import</string>
+    <string name="viewer_queue_remove">Remove from queue</string>
+    <string name="viewer_queue_added">Queued for import</string>
+    <string name="viewer_queue_removed">Removed from queue</string>
+</resources>
