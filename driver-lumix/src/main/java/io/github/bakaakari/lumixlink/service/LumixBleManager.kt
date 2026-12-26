@@ -43,6 +43,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
@@ -127,7 +128,8 @@ class LumixBleManager(context: Context, private val prefs: Prefs, private val lo
     @Volatile var pauseBackgroundWrites: Boolean = false
     @Volatile private var pending: CompletableDeferred<ByteArray>? = null
     @Volatile private var servicesReady: CompletableDeferred<Unit>? = null
-    @Volatile private var remoteAck: CompletableDeferred<Int>? = null
+    private val remoteLock = Mutex()
+    @Volatile private var remoteAck: Channel<Int>? = null
     @Volatile private var connectStatus: CompletableDeferred<Int>? = null
     @Volatile private var lastLocation: Location? = null
     @Volatile private var lastGpsPushElapsedMs: Long = 0L
@@ -728,7 +730,7 @@ class LumixBleManager(context: Context, private val prefs: Prefs, private val lo
                 LumixBleProtocol.GPS_REQ_LAST_FIX -> scope.launch { pushLastFix(force = true) }
             }
             LumixBleProtocol.CHAR_CONNECT_STATUS -> connectStatus?.complete(b0)
-            LumixBleProtocol.CHAR_REMOTE_ACK -> remoteAck?.complete(b0)
+            LumixBleProtocol.CHAR_REMOTE_ACK -> remoteAck?.trySend(b0)
             LumixBleProtocol.CHAR_CAMERA_REQUEST -> _status.update { it.copy(lastEvent = "camera Wi-Fi request ${v.toHex()}") }
             LumixBleProtocol.CHAR_STA_CHECK -> _status.update { it.copy(lastEvent = if (b0 == 0) "STA ok" else "SoftAP") }
             LumixBleProtocol.CHAR_TRANSFER_EVENT -> scope.launch { runCatching { syncClock() } }
@@ -820,17 +822,38 @@ class LumixBleManager(context: Context, private val prefs: Prefs, private val lo
 
     private suspend fun remote(cmd: RemoteCommand) = write(LumixBleProtocol.CHAR_REMOTE_CMD, cmd.bytes())
 
-    suspend fun startRemote(): Boolean {
-        if (!isReady || !has(LumixBleProtocol.CHAR_REMOTE_CMD)) return false
-        val ack = CompletableDeferred<Int>()
+    suspend fun startRemote(): Boolean = remoteLock.withLock {
+        if (!isReady || !has(LumixBleProtocol.CHAR_REMOTE_CMD)) return@withLock false
+        if (_status.value.remoteActive) return@withLock true
+        val ack = Channel<Int>(Channel.BUFFERED)
         remoteAck = ack
-        remote(RemoteCommand.ARM)
-        val code = withTimeoutOrNull(3000) { ack.await() }
-        remoteAck = null
-        if (code != null && code != 0) log("Remote arm ack=$code")
-        remote(RemoteCommand.START_REMOTE)
-        _status.update { it.copy(remoteActive = true) }
-        return true
+        try {
+            remote(RemoteCommand.ARM)
+            val code = withTimeoutOrNull(3000) { ack.receive() }
+            remote(RemoteCommand.START_REMOTE)
+            // TX3 returning from playback reports 04, then 00 about 3s later.
+            // A press/release sent during this transition is lost. Never replay it.
+            if (code == 4) {
+                val ready = withTimeoutOrNull(5000) {
+                    var next = ack.receive()
+                    while (next == 4) next = ack.receive()
+                    next == 0
+                }
+                if (ready != true || !isReady) {
+                    if (isReady) runCatching { remote(RemoteCommand.FINISH_REMOTE) }
+                    return@withLock false
+                }
+                // A short tap immediately after 00 can still be dropped on TX3.
+                // Settle before pressing, without extending the press (burst risk).
+                delay(1200)
+                if (!isReady) return@withLock false
+            }
+            _status.update { it.copy(remoteActive = true) }
+            true
+        } finally {
+            remoteAck = null
+            ack.close()
+        }
     }
 
     suspend fun shutterDown() = remote(RemoteCommand.SHUTTER_PRESS)
