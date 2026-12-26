@@ -33,7 +33,7 @@ object CameraPhotos {
     data class Photo(val key: String, val handle: Int?, val filename: String, val taken: Long, val uri: Uri?, val size: Long = 0, val slot: Int = 0) {
         val isVideo: Boolean get() = FujiPtp.isVideoName(filename)
         val isRaw: Boolean get() = FujiPtp.isRawName(filename)
-        /** A copy saved by the editor, see [addEdit]. */
+        /** An older editor copy. */
         val isEdit: Boolean get() = key.startsWith(EDIT_PREFIX)
     }
 
@@ -571,21 +571,13 @@ object CameraPhotos {
             Log.i(Prefs.TAG, "Camera events ${session.events()}")
             session.timeoutMs = REPLY_TIMEOUT_MS
             val pending = list(context, session, attempt)
-            if (pending == null) {
-                deleteTrashed(context, session)
-                adoptCopies(context)
-            }
-            remember(context)
-            if (pending == null) {
-                pruneMissingLocalCopies(context, force = true)
-                scheduleOrphanCacheCleanup(context)
-            }
+            if (pending == null) finishListing(context, attempt)
             pending
         } catch (error: Exception) {
             // Ended meanwhile, by hand or for taking too long: that has been told already.
             if (attempt != generation) return
             Log.w(Prefs.TAG, "Listing the camera's pictures failed", error)
-            main.post { fail(context.getString(R.string.photos_session_failed, error.message ?: "")) }
+            main.post { if (attempt == generation) fail(context.getString(R.string.photos_session_failed, error.message ?: "")) }
             return
         }
         main.post {
@@ -658,6 +650,13 @@ object CameraPhotos {
         if (!ok) {
             Diagnostics.note("Failed to switch card slot ${FujiPtp.slotLabel(activeSlot)} -> ${FujiPtp.slotLabel(targetSlot)} (${tookMs}ms)")
             return false
+        }
+        // An accepted write does not mean the new index is ready.
+        activeSlot = -1
+        for (probe in 1..6) {
+            if (session.getDualSlotStatus() == targetSlot) break
+            if (probe == 6) throw java.io.IOException("Card switch not confirmed")
+            Thread.sleep(120L)
         }
         activeSlot = targetSlot
         lastInfoTarget = null
@@ -792,9 +791,14 @@ object CameraPhotos {
         handles: List<CameraListing.SlotHandle>,
         answered: Map<CameraListing.SlotHandle, FujiPtp.ObjectInfo>,
         primarySlot: Int,
+        complete: Boolean,
     ) {
+        if (complete && handles.any { it !in answered })
+            throw java.io.IOException("Camera did not return every photo")
         val all = handles.mapNotNull { answered[it] }
-        CameraListing.save(context, address, all)
+        if (handles.all { it in answered } && complete) {
+            CameraListing.save(context, address, all)
+        }
         val deduped = CameraListing.deduplicateAcrossSlots(all, primarySlot)
         val raws = Prefs(context).cameraRaw
         cameraPhotos = deduped.filter { it.isJpeg || it.isVideo || raws && it.isRaw }
@@ -807,7 +811,7 @@ object CameraPhotos {
      * only if 0xD621 still yields <= 1 handle.
      */
     private fun querySlotHandles(session: FujiPtp, slot: Int): List<Int> {
-        if (!ensureSlot(session, slot, prime = false)) return emptyList()
+        if (!ensureSlot(session, slot, prime = false)) throw java.io.IOException("Card slot $slot not ready")
         val label = FujiPtp.slotLabel(slot)
         // XApp's way into the gallery, as Fudge replays it; the camera builds the
         // list the count and handles come from only after these.
@@ -850,7 +854,7 @@ object CameraPhotos {
                 }
             }
         }
-        if (handles.isEmpty() && count > 0) handles = (1..count).toList()
+
         Diagnostics.note(
             "Slot $label: count=$count, handles=${handles.size} (${raw.size} B), " +
                 "0x9054=${"0x%04X".format(extInfo.code)}(${extInfo.data.size}B), 0x9050=${searchDesc.data.size}B, " +
@@ -873,6 +877,8 @@ object CameraPhotos {
                 handles = stdHandles
             }
         }
+        if (handles.size != count || handles.distinct().size != handles.size || raw.isEmpty())
+            throw java.io.IOException("Unverified $label directory: $count objects / ${handles.size} handles")
         lastInfoTarget = null
         return handles
     }
@@ -880,6 +886,7 @@ object CameraPhotos {
     private fun list(context: Context, session: FujiPtp, attempt: Int): BackfillState? {
         val listStartMs = android.os.SystemClock.elapsedRealtime()
         val initialSlot = session.getDualSlotStatus() ?: 0
+        if (initialSlot !in 0..7) throw java.io.IOException("Unknown slot status $initialSlot")
         activeSlot = initialSlot
         val peers = FujiPtp.peerSlots(initialSlot)
         Diagnostics.note("Card slot status 0xD244=$initialSlot (${FujiPtp.slotLabel(initialSlot)}), peer slots=$peers")
@@ -916,7 +923,7 @@ object CameraPhotos {
                 }
             }
             checkedForSlot.forEach { (handle, item) -> checked[CameraListing.SlotHandle(slot, handle)] = item }
-            val trustedSlot = CameraListing.trusted(checkedForSlot, cachedForSlot)
+            val trustedSlot = CameraListing.trusted(checkedForSlot, cachedForSlot) && slotHandles.toHashSet().containsAll(cachedForSlot.keys)
             if (trustedSlot) {
                 cachedForSlot.forEach { (handle, item) -> known[CameraListing.SlotHandle(slot, handle)] = item }
             }
@@ -1049,7 +1056,8 @@ object CameraPhotos {
         answered.putAll(known)
         checked.forEach { (sh, item) -> if (item != null) answered[sh] = item }
         answered.putAll(read)
-        publishListing(context, address, allHandles, answered, primarySlot)
+        if (attempt != generation) throw java.util.concurrent.CancellationException()
+        publishListing(context, address, allHandles, answered, primarySlot, remaining.isEmpty() && deferredPeers.isEmpty())
         Log.i(
             Prefs.TAG,
             "Camera JPEGs, raws and films: ${cameraPhotos.size}, of them films ${cameraPhotos.count { it.isVideo }}, " +
@@ -1105,7 +1113,7 @@ object CameraPhotos {
                 inlineFetchFastThumb(context, session, state.address, state.raws, sh, info)
             }
         }
-        if (CameraListing.trusted(checkedForSlot, cachedForSlot)) {
+        if (CameraListing.trusted(checkedForSlot, cachedForSlot) && peerHandles.toHashSet().containsAll(cachedForSlot.keys)) {
             cachedForSlot.forEach { (handle, item) ->
                 state.answered[CameraListing.SlotHandle(peer, handle)] = item
             }
@@ -1193,16 +1201,20 @@ object CameraPhotos {
                 }
             } catch (error: java.util.concurrent.CancellationException) {
                 return@onWorker
-            } catch (error: java.net.SocketTimeoutException) {
-                throw error
-            } catch (error: java.io.IOException) {
-                Log.w(Prefs.TAG, "Background listing backfill stopped", error)
+            } catch (error: Exception) {
+                main.post { if (attempt == generation && ptp === session) fail(context.getString(R.string.photos_session_failed, error.message ?: "")) }
                 return@onWorker
             }
             if (attempt != generation || ptp !== session) return@onWorker
-            if (changedAny) {
-                publishListing(context, state.address, state.handles, state.answered, state.primarySlot)
-                remember(context)
+            val complete = state.remaining.isEmpty() && state.deferredPeerSlots.isEmpty()
+            if (changedAny || complete) {
+                try {
+                    publishListing(context, state.address, state.handles, state.answered, state.primarySlot, complete)
+                    if (complete) finishListing(context, attempt)
+                } catch (error: Exception) {
+                    main.post { if (attempt == generation && ptp === session) fail(context.getString(R.string.photos_session_failed, error.message ?: "")) }
+                    return@onWorker
+                }
                 main.post {
                     if (attempt != generation) return@post
                     if (held && importing == null && transfers == 0) scheduleRest()
@@ -1212,11 +1224,6 @@ object CameraPhotos {
             if (state.remaining.isNotEmpty() || state.deferredPeerSlots.isNotEmpty()) {
                 enqueueBackfill(context, session, attempt, state)
             } else {
-                deleteTrashed(context, session)
-                adoptCopies(context)
-                remember(context)
-                pruneMissingLocalCopies(context, force = true)
-                scheduleOrphanCacheCleanup(context)
                 val totalMs = android.os.SystemClock.elapsedRealtime() - state.startedAtMs
                 Diagnostics.note("Backfill complete in ${totalMs}ms (${state.answered.size} listed): ${state.reader.summary()}")
                 main.post {
@@ -1248,7 +1255,20 @@ object CameraPhotos {
                     .put("slot", info.slot),
             )
         }
-        writeFileAtomically(listingFile(context, address), json.toString().toByteArray())
+        writeDirectory(listingFile(context, address), json)
+    }
+
+    private fun writeDirectory(target: File, data: JSONObject) {
+        val tmp = File.createTempFile("listing-", ".tmp", target.parentFile)
+        try {
+            tmp.outputStream().use { out ->
+                out.write(data.toString().toByteArray())
+                out.fd.sync()
+            }
+            if (!tmp.renameTo(target)) throw java.io.IOException("Cannot commit camera directory")
+        } finally {
+            tmp.delete()
+        }
     }
 
     private fun remembered(context: Context): List<Photo> {
@@ -1502,32 +1522,17 @@ object CameraPhotos {
         get() = state is State.Ready || state is State.Busy || CameraLinkService.instance?.ready == true
 
     /** What was thrown away while the camera was off goes off its card now. */
-    private fun deleteTrashed(context: Context, session: FujiPtp) {
-        // The card is protected unless deleting from it was allowed in the settings.
-        if (!Prefs(context).cameraDeleteAllowed) return
-        val history = History(context)
-        if (history.toDelete().isEmpty()) return
+    // Reconciliation is read-only on the camera. A missing phone file is never a delete request.
+    private fun finishListing(context: Context, attempt: Int) {
+        if (attempt != generation) throw java.util.concurrent.CancellationException()
+        remember(context)
         val address = Prefs(context).cameraAddress
-        val gone = cameraPhotos.filter { history.deletesFromCard(key(address, it)) }.sortedBy { it.slot }
-        for ((index, info) in gone.withIndex()) {
-            if (index % LIST_PROGRESS_EVERY == 0) {
-                val detail = context.getString(R.string.photos_step_delete_count, index, gone.size)
-                main.post { if (state is State.Busy) update(State.Busy(R.string.photos_step_list, detail)) }
-            }
-            val code = runCatching {
-                if (!ensureSlot(session, info.slot)) return@runCatching null
-                lastInfoTarget = null
-                session.transact(FujiPtp.OC_DELETE_OBJECT, info.handle).code
-            }.getOrNull()
-            Log.i(Prefs.TAG, "Deleted ${info.filename} on the camera, thrown away before: ${code?.let { "0x%04X".format(it) }}")
-            if (code == FujiPtp.RC_OK) history.offCard(key(address, info))
-            if (code == FujiPtp.RC_OPERATION_NOT_SUPPORTED) {
-                deleteRefused = true
-                Log.i(Prefs.TAG, "The camera deletes nothing in this mode; ${gone.size - index - 1} more left on its card")
-                break
-            }
-        }
-        cameraPhotos = cameraPhotos - gone.toSet()
+        val present = cameraPhotos.mapTo(HashSet()) { key(address, it) }
+        PhotoCulling.retainCard(context, address, present)
+        synchronized(CameraPhotos) { History(context, present).reconcileDirectory(address, present) }
+        adoptCopies(context)
+        pruneMissingLocalCopies(context, force = true)
+        scheduleOrphanCacheCleanup(context)
     }
 
     private fun ready(context: Context) {
@@ -1580,15 +1585,6 @@ object CameraPhotos {
         update(State.Idle)
         if (downloading) finishImport()
         dropped.forEach { it.second() }
-    }
-
-    /**
-     * Releases the camera's Wi-Fi immediately when no download or recovery is active,
-     * so leaving the gallery back to Remote Shutter wakes the camera and re-arms Bluetooth
-     * right away without waiting for the rest timer.
-     */
-    fun closeIfIdle() {
-        if (!downloading && transfers == 0 && !recovering) close()
     }
 
     private val stalled = Runnable { fail(appContext?.getString(R.string.photos_wifi_failed) ?: "") }
@@ -1746,7 +1742,7 @@ object CameraPhotos {
 
     // region Pictures
 
-    /** The camera's pictures with what was imported before, newest first. */
+    /** Card membership comes only from the live or last verified directory. */
     fun photos(context: Context): List<Photo> {
         pruneMissingLocalCopies(context, force = false)
         val address = Prefs(context).cameraAddress
@@ -1758,19 +1754,8 @@ object CameraPhotos {
         } else {
             remembered(context)
         }
-        var store = History(context, bare.map { it.key })
-        // Only a complete listing tells that a date and name is on one card alone.
-        if (live && listingComplete && store.migrate() > 0) store = History(context, bare.map { it.key })
-        val listed = bare.map { it.copy(uri = store.uri(it.key)) }
-        val onCamera = listed.filter { !store.isTrashed(it.key) }
-        val keys = onCamera.map { it.key }.toSet()
-        val aliased = store.aliased().toSet()
-        val onlyHere = store.all()
-            .filterKeys { it !in keys && it !in aliased && PhotoCachePolicy.keyBelongsToCamera(it, address) }
-            .map { (key, entry) ->
-                Photo(key, null, entry.optString("name"), takenOf(key, entry), Uri.parse(entry.optString("uri")))
-            }
-        return (onCamera + onlyHere).sortedByDescending { it.taken }
+        val store = History(context, if (live && !listingComplete) emptyList() else bare.map { it.key })
+        return bare.map { it.copy(uri = store.uri(it.key)) }.sortedByDescending { it.taken }
     }
 
     /** Keys previously deleted on this phone so [importNew] will skip them. */
@@ -2069,10 +2054,9 @@ object CameraPhotos {
             }.onFailure { Log.w(Prefs.TAG, "Could not trash ${photo.filename}", it) }.getOrDefault(false)
         }
         val handle = photo.handle
-        // Remembered either way: not imported again, and off the card at the next session unless protected.
+        // Never replay a delete after the session ends.
         History(app).trash(photo.key, photo.filename, photo.taken, kept, keepOnCard = !cardAllowed)
         if (cardAllowed && handle != null && state is State.Ready) {
-            cameraPhotos = cameraPhotos.filter { !(it.handle == handle && it.slot == photo.slot) }
             val issued = generation
             // Never in a later session: the same handle may name another picture there.
             if (!deleteRefused) onWorker {
@@ -2080,11 +2064,18 @@ object CameraPhotos {
                 val answer = runCatching {
                     val session = ptp ?: return@runCatching null
                     if (!ensureSlot(session, photo.slot)) return@runCatching null
+                    val current = readObjectInfo(session, handle, photo.slot)
+                    if (key(Prefs(app).cameraAddress, current) != photo.key || photo.size != current.size) return@runCatching null
                     session.transact(FujiPtp.OC_DELETE_OBJECT, handle).code
                 }
                 Log.i(Prefs.TAG, "Deleted ${photo.filename} on the camera: ${answer.getOrNull()?.let { "0x%04X".format(it) } ?: answer.exceptionOrNull()}")
                 if (answer.getOrNull() == FujiPtp.RC_OK) History(app).offCard(photo.key)
                 if (answer.getOrNull() == FujiPtp.RC_OPERATION_NOT_SUPPORTED) deleteRefused = true
+                if (answer.getOrNull() == FujiPtp.RC_OK && issued == generation) {
+                    cameraPhotos = cameraPhotos.filterNot { it.handle == handle && it.slot == photo.slot }
+                    if (listingComplete) remember(app)
+                    main.post { if (issued == generation) changed() }
+                }
             }
             scheduleRest()
         }
@@ -2127,15 +2118,6 @@ object CameraPhotos {
         }.onFailure { Log.w(Prefs.TAG, "Could not restore ${photo.filename}", it) }.getOrDefault(false)
         if (!done) return
         History(app).add(photo.key, uri, photo.filename, photo.taken)
-        main.post { if (state is State.Ready) update(State.Ready) else changed() }
-    }
-
-    /**
-     * An edited copy saved by the editor, listed with the camera's pictures
-     * just ahead of its original.
-     */
-    fun addEdit(context: Context, uri: Uri, name: String, taken: Long) {
-        History(context).add("$EDIT_PREFIX$uri", uri, name, taken + 1)
         main.post { if (state is State.Ready) update(State.Ready) else changed() }
     }
 
@@ -2229,6 +2211,7 @@ object CameraPhotos {
         }
         val handle = photo.handle
         if (handle == null || state !is State.Ready) {
+            if (tileFile.exists()) return readCachedOffMain(tileFile, done)
             return readOldPreviewOffMain(app, photo.key, done)
         }
         val waitKey = if (fastGridTile) FAST_TILE_WAIT_PREFIX + photo.key else photo.key
@@ -2623,7 +2606,7 @@ object CameraPhotos {
                 if ((stoppable && stopping) || cancelled()) throw java.util.concurrent.CancellationException("stopped")
                 // Its handle may name another picture in a later session.
                 if (issued != generation) throw java.io.IOException("session ended")
-                download(context, handle, photo.slot, stoppable, issued, position, cancelled)
+                download(context, handle, photo, stoppable, issued, position, cancelled)
             }
             result.exceptionOrNull()?.let {
                 Log.w(Prefs.TAG, "Download of ${photo.filename} failed", it)
@@ -2641,13 +2624,14 @@ object CameraPhotos {
     private fun download(
         context: Context,
         handle: Int,
-        slot: Int,
+        expected: Photo,
         stoppable: Boolean,
         issued: Int,
         position: Pair<Int, Int>,
         cancelled: () -> Boolean = { false },
     ): Uri {
         val session = ptp ?: throw java.io.IOException("no session")
+        val slot = expected.slot
         if (!ensureSlot(session, slot)) throw FujiPtp.PtpException("Could not switch to card slot $slot")
         lastInfoTarget = null
         session.setProperty16(FujiPtp.DPC_COMPRESS, 2)
@@ -2656,7 +2640,10 @@ object CameraPhotos {
             val prefs = Prefs(context)
             val taken = taken(info.captureDate)
             val fileKey = key(prefs.cameraAddress, info)
-            val part = partFile(context, fileKey)
+            if (expected.key != fileKey || (expected.size > 0 && expected.size != info.size)) {
+                throw FujiPtp.PtpException("Photo changed on card. Refresh before importing.")
+            }
+            val part = partFile(context, "$fileKey|${info.size}")
             try {
                 java.io.RandomAccessFile(part, "rw").use { file ->
                     var offset = CameraTransfer.resumeOffset(file.length(), info.size)
@@ -2861,9 +2848,6 @@ object CameraPhotos {
 
         private fun entry(key: String): JSONObject? = storedKey(key)?.let(json::optJSONObject)
 
-        /** Stored keys standing for a listed picture under another key. */
-        fun aliased(): Collection<String> = resolution.alias.values
-
         fun uri(key: String): Uri? =
             entry(key)?.takeUnless { it.optBoolean("trashed") }?.takeIf { it.has("uri") }?.optString("uri")?.let(Uri::parse)
 
@@ -2872,17 +2856,17 @@ object CameraPhotos {
         /** Not to be brought down by an import: deleted from the phone before, or its record could be another card's. */
         fun skipsImport(key: String): Boolean = key in resolution.blocked || entry(key)?.optBoolean("skipped") == true
 
-        /** Thrown away and to go off the card: never on a record that could be another card's. */
-        fun deletesFromCard(key: String): Boolean =
-            FujiPhotoKey.isSlotted(key) && json.optJSONObject(key)?.let { it.optBoolean("trashed") && !it.optBoolean("keepOnCard") } == true
-
-        /** Rewrites each record matched uniquely under an older key to its listed key; only on a complete listing. */
-        fun migrate(): Int {
+        // Only the complete directory can retire import links. This never modifies MediaStore.
+        fun reconcileDirectory(address: String, present: Set<String>) {
+            if (address.isBlank()) return
             val moves = resolution.alias.filter { (now, old) -> !json.has(now) && json.optJSONObject(old)?.optBoolean("trashed") == false }
-            if (moves.isEmpty()) return 0
             moves.forEach { (now, old) -> json.put(now, json.getJSONObject(old)); json.remove(old) }
-            synchronized(CameraPhotos) { file.writeText(json.toString()) }
-            return moves.size
+            val removed = json.keys().asSequence().filter {
+                (it.startsWith("$address|") || it.startsWith(EDIT_PREFIX)) && it !in present &&
+                    json.optJSONObject(it)?.optBoolean("trashed") != true
+            }.toList()
+            removed.forEach { json.remove(it) }
+            if (moves.isNotEmpty() || removed.isNotEmpty()) writeDirectory(file, json)
         }
 
         /** Before writing [key]: its older-form record goes, so one picture has one record. */
@@ -2904,9 +2888,6 @@ object CameraPhotos {
         }
 
         fun trashed(): Set<String> = json.keys().asSequence().filter { json.getJSONObject(it).optBoolean("trashed") }.toSet()
-
-        /** Thrown away and to be deleted from the camera's card: not those thrown away while it was protected. */
-        fun toDelete(): Set<String> = trashed().filterTo(HashSet()) { !keepsOnCard(it) }
 
         fun keepsOnCard(key: String): Boolean = json.optJSONObject(key)?.optBoolean("keepOnCard") == true
 

@@ -56,7 +56,6 @@ import io.github.bakaakari.opticlink.design.theme.OpticColors
 import io.github.bakaakari.opticlink.design.theme.OpticLinkTheme
 import io.github.bakaakari.opticlink.ui.GarageSwitcherSheet
 import io.github.bakaakari.opticlink.ui.OpticGalleryScreen
-import io.github.bakaakari.opticlink.ui.ImportedPhotoEditorPicker
 import io.github.bakaakari.opticlink.ui.ManualLumixWifiDialog
 import io.github.bakaakari.opticlink.ui.BodyChoice
 import androidx.compose.foundation.layout.*
@@ -332,7 +331,6 @@ private fun OpticStudioShell(
     var issue by remember { mutableStateOf("") }
     var prompt by remember { mutableStateOf("") }
     var proceed by remember { mutableStateOf<(() -> Unit)?>(null) }
-    var editingImports by remember { mutableStateOf(false) }
     var revision by remember { mutableIntStateOf(0) }
     val dl by LumixHub.downloads.state.collectAsState()
     val busyText = t("请先结束当前拍摄或传输","Finish the current capture or transfer first")
@@ -451,7 +449,6 @@ private fun OpticStudioShell(
         if (switching || tab == next) return
         val change = {
             if (next == OpticTab.SETTINGS) previous = if (tab == OpticTab.LIVE) OpticTab.SHUTTER else tab
-            if (next != OpticTab.GALLERY) editingImports = false
             tab = next
             wifiTarget = next.takeIf { userEntry && (it == OpticTab.LIVE || it == OpticTab.GALLERY) &&
                 (canShoot || discovery?.isActive == true || linkPhase.isBusy) }
@@ -514,7 +511,6 @@ private fun OpticStudioShell(
                     }
                     OpticCoordinator.selectBrand(d.brand)
                     completed = true
-                    editingImports = false
                     revision++
                 } catch (cancelled: CancellationException) {
                     throw cancelled
@@ -550,8 +546,7 @@ private fun OpticStudioShell(
         if (!lumix && tab == OpticTab.LIVE) tab = OpticTab.SHUTTER
     }
     BackHandler(enabled = tab != OpticTab.SHUTTER || switching) {
-        if (!switching && editingImports) editingImports = false
-        else if (!switching) navigate(if (tab == OpticTab.SETTINGS) previous else OpticTab.SHUTTER)
+        if (!switching) navigate(if (tab == OpticTab.SETTINGS) previous else OpticTab.SHUTTER)
     }
     val onAlbum = tab == OpticTab.GALLERY
     val settings = tab == OpticTab.SETTINGS
@@ -628,14 +623,9 @@ private fun OpticStudioShell(
                             }
                         }
                         settings -> OpticSettingsScreen(activeBrand, fujiTick, fujiController)
-                        onAlbum && editingImports -> Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
-                            TextButton(onClick = { editingImports = false }) { Text(t("‹  返回相机相册", "‹  Camera album")) }
-                            ImportedPhotoEditorPicker(fujiTick, Modifier.weight(1f))
-                        }
                         onAlbum -> albumState.SaveableStateProvider("album") {
                             OpticGalleryScreen(activeBrand, fujiTick,
                                 requestWifi = ::requestWifi,
-                                onEditImports = { editingImports = true },
                                 onChooseCamera = if (known) null else ({ openPicker() }))
                         }
                         tab == OpticTab.LIVE && lumix -> OpticLiveViewScreen(requestWifi = { requestWifi(null) })
@@ -734,7 +724,6 @@ private fun OpticStudioShell(
                     val active = (item == OpticTab.GALLERY) == onAlbum
                     TextButton(onClick = {
                         if (!switching) {
-                            if (item == OpticTab.GALLERY) editingImports = false
                             navigate(item, userEntry = true)
                         }
                     }, modifier = Modifier.weight(1f).height(52.dp).background(if (active) OpticColors.SurfaceElevated else OpticColors.Bg,
@@ -778,7 +767,7 @@ private fun OpticStudioShell(
                 scope.launch {
                     if (OpticCoordinator.prepareSwitch(CameraBrand.LUMIX, null)) {
                         OpticCoordinator.prepareWifiFor(CameraBrand.LUMIX)
-                        if (tab != OpticTab.GALLERY || editingImports) tab = OpticTab.LIVE
+                        if (tab != OpticTab.GALLERY) tab = OpticTab.LIVE
                         LumixHub.manualWifi(ssid, pass, host)
                     } else issue = busyText
                 }

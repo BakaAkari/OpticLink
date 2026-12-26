@@ -52,6 +52,7 @@ class CameraListingTest {
         val quick = info(10).copy(width = 0, height = 0, format = FujiPtp.FORMAT_JPEG)
         assertTrue(CameraListing.trusted(mapOf(10 to quick), known))
         assertFalse(CameraListing.trusted(mapOf(10 to quick.copy(captureDate = "20261120T100011")), known))
+        assertFalse(CameraListing.sameObject(quick.copy(size = 100), quick.copy(size = 101)))
         assertFalse(CameraListing.sameObject(quick, null))
     }
 

@@ -29,6 +29,24 @@ class ThumbLoader(context: Context, private val camera: String) {
     private fun key(item: MediaItem, url: String) =
         listOf(camera, item.id, item.date, item.title, item.originalSize, item.rawSize, url).joinToString("|")
 
+    private fun cacheFile(key: String) = File(dir, MessageDigest.getInstance("SHA-256").digest(key.toByteArray())
+        .joinToString("") { "%02x".format(it) })
+
+    // Only evict URLs owned by this body's preceding catalogue. Never touch MediaStore.
+    suspend fun pruneRemoved(previous: List<MediaItem>, current: List<MediaItem>) = withContext(Dispatchers.IO) {
+        fun keys(items: List<MediaItem>) = items.asSequence().flatMap { item ->
+            listOfNotNull(item.thumbUrl, item.largeUrl, item.originalUrl).map { key(item, it) }
+        }
+        val remaining = keys(current).toHashSet()
+        for (oldKey in keys(previous)) {
+            if (oldKey in remaining) continue
+            lock(oldKey).withLock {
+                tiles.remove(oldKey)
+                cacheFile(oldKey).delete()
+            }
+        }
+    }
+
     fun cached(item: MediaItem): Bitmap? = (item.thumbUrl ?: item.largeUrl)?.let { tiles.get(key(item, it)) }
 
     suspend fun tile(item: MediaItem, opener: UrlOpener): Bitmap? {
@@ -58,8 +76,7 @@ class ThumbLoader(context: Context, private val camera: String) {
         }
 
     private suspend fun read(key: String, url: String, opener: UrlOpener, edge: Int): Preview? {
-        val file = File(dir, MessageDigest.getInstance("SHA-256").digest(key.toByteArray())
-            .joinToString("") { "%02x".format(it) })
+        val file = cacheFile(key)
         if (file.isFile) {
             val bytes = runCatching { file.readBytes() }.getOrNull()
             bytes?.let { decode(it, edge) }?.let {

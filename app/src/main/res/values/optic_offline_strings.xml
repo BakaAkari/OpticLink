@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="optic_offline_snapshot">Offline · %1$d on card · %2$d queued</string>
+    <string name="optic_offline_snapshot">Cached %1$d · unverified · %2$d queued</string>
     <string name="optic_offline_listing">Reading the card…</string>
     <string name="optic_offline_importing">Importing %1$d/%2$d</string>
     <string name="optic_offline_idle">Linked · %1$d queued</string>

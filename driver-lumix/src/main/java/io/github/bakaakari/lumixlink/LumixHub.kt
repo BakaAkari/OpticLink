@@ -238,6 +238,13 @@ object LumixHub {
 
     // ---- Photo Culling (Pick / Reject) -----------------------------------------------------
 
+    fun forgetCullFlags(keys: Set<String>) {
+        val next = _cullFlags.value - keys
+        if (next.size == _cullFlags.value.size) return
+        _cullFlags.value = next
+        prefs.cullFlags = next
+    }
+
     fun togglePick(id: String): CullFlag {
         val next = PhotoCulling.togglePick(_cullFlags.value, id)
         _cullFlags.value = next

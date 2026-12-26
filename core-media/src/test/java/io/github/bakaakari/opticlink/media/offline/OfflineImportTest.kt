@@ -82,7 +82,7 @@ class OfflineImportTest {
 
     @Test fun newShotsAfterBaselineAreAutoQueuedNewestFirst() {
         val base = BodyImportState("b", knownKeys = setOf("1", "2"), baselineAtMs = 1)
-        val s = ImportPlanner.absorbListing(base, listOf(e("4"), e("3"), e("2"), e("1")), ListingEnd.KNOWN_TAIL, autoImport = true, nowMs = 5)
+        val s = ImportPlanner.absorbListing(base, listOf(e("4"), e("3"), e("2"), e("1")), ListingEnd.END, autoImport = true, nowMs = 5)
         assertEquals(listOf("4", "3"), s.queued)
         assertEquals(setOf("4", "3"), s.autoQueued)
         // Re-absorbing the same listing does not duplicate.
@@ -97,28 +97,39 @@ class OfflineImportTest {
         assertEquals(setOf("1", "2"), s.knownKeys)
     }
 
-    @Test fun completeListingKeepsExplicitPicksAcrossCardChanges() {
+    @Test fun sameCountReplacementRetiresOnlyTheMissingPhotoOnBothBrands() {
+        val old = listOf(e("a"), e("b"))
+        val fresh = listOf(e("a"), e("c"))
+        for (brand in listOf(CameraBrand.FUJIFILM, CameraBrand.LUMIX)) {
+            val snap = BodySnapshot("b", brand, "test", old, 1L, true)
+            val st = BodyImportState("b", queued = listOf("a", "b"), knownKeys = setOf("a","b"),
+                failures = mapOf("b" to 2), baselineAtMs = 1L)
+            val interrupted = ImportPlanner.mergeListing(snap, "b", brand, "test", fresh.take(1), ListingEnd.INTERRUPTED, 9L)
+            assertEquals(1L, interrupted.listedAtMs)
+            assertEquals(old, interrupted.entries)
+            val updated = ImportPlanner.mergeListing(snap, "b", brand, "test", fresh, ListingEnd.END, 10L)
+            assertEquals(fresh, updated.entries)
+            val done = ImportPlanner.absorbListing(st, fresh, ListingEnd.END, false, 10L)
+            assertEquals(listOf("a"), done.queued)
+            assertTrue(done.failures.isEmpty())
+            assertEquals(setOf("a", "c"), done.knownKeys)
+        }
+    }
+
+    @Test fun completeListingDropsAbsentExplicitPicks() {
         val base = BodyImportState("b", queued = listOf("gone", "1"), knownKeys = setOf("1", "gone"), baselineAtMs = 1)
         val s = ImportPlanner.absorbListing(base, listOf(e("1")), ListingEnd.END, autoImport = true, nowMs = 5)
-        assertEquals(base.queued, s.queued)
+        assertEquals(listOf("1"), s.queued)
         // An interrupted listing is not proof of deletion.
         val keep = ImportPlanner.absorbListing(base, listOf(e("1")), ListingEnd.INTERRUPTED, autoImport = true, nowMs = 5)
         assertEquals(listOf("gone", "1"), keep.queued)
     }
 
-    @Test fun pagingStopsOnlyOnKnownPageWithCompleteSnapshot() {
-        val st = BodyImportState("b", knownKeys = setOf("1", "2"), baselineAtMs = 1)
-        assertTrue(ImportPlanner.canStopPaging(listOf(e("2"), e("1")), st, oldSnapshotComplete = true))
-        assertFalse(ImportPlanner.canStopPaging(listOf(e("3"), e("2")), st, oldSnapshotComplete = true))
-        assertFalse(ImportPlanner.canStopPaging(listOf(e("2")), st, oldSnapshotComplete = false))
-        assertFalse(ImportPlanner.canStopPaging(listOf(e("2")), st.copy(baselineAtMs = null), oldSnapshotComplete = true))
-    }
-
     @Test fun mergeKeepsOlderTailUnlessListingReachedEnd() {
         val old = BodySnapshot("b", CameraBrand.LUMIX, "TX3", listOf(e("2"), e("1")), 1, complete = true)
-        val tail = ImportPlanner.mergeListing(old, "b", CameraBrand.LUMIX, "TX3", listOf(e("3"), e("2")), ListingEnd.KNOWN_TAIL, 9)
-        assertEquals(listOf("3", "2", "1"), tail.entries.map { it.key })
-        assertTrue(tail.complete)
+        val tail = ImportPlanner.mergeListing(old, "b", CameraBrand.LUMIX, "TX3", listOf(e("3"), e("2")), ListingEnd.INTERRUPTED, 9)
+        assertEquals(old.entries, tail.entries)
+        assertFalse(tail.complete)
         val full = ImportPlanner.mergeListing(old, "b", CameraBrand.LUMIX, "TX3", listOf(e("3")), ListingEnd.END, 9)
         assertEquals(listOf("3"), full.entries.map { it.key })
         val first = ImportPlanner.mergeListing(null, "b", CameraBrand.LUMIX, "TX3", listOf(e("3")), ListingEnd.INTERRUPTED, 9)
@@ -203,13 +214,13 @@ class OfflineImportTest {
         assertNull(store.load(key).snapshot)
     }
 
-    @Test fun handPicksSurviveSwitchAndRestartAndResumeOnlyRemainingSeven() {
+    @Test fun handPicksSurviveInterruptionAndRestartAndResumeOnlyRemainingSeven() {
         val store = OfflineStore(tmp.root)
         val shots = (1..10).map { e("shot$it") }
         val ordered = shots.map { it.key }
         val queued = ImportPlanner.enqueue(BodyImportState("cam"), ordered)
         val partial = ImportPlanner.markImported(queued, ordered.take(3))
-        val swapped = ImportPlanner.absorbListing(partial, listOf(e("other")), ListingEnd.END, false, 1)
+        val swapped = ImportPlanner.absorbListing(partial, listOf(e("other")), ListingEnd.INTERRUPTED, false, 1)
         store.save(OfflineStore.Record(null, swapped))
         val again = store.load("cam").state
         assertEquals(ordered.drop(3), ImportPlanner.plan(again, listOf(e("other")), emptyList()).missing)
@@ -218,10 +229,13 @@ class OfflineImportTest {
         assertTrue(ImportPlanner.plan(ImportPlanner.markImported(again, ordered.drop(3)), shots, emptyList()).download.isEmpty())
     }
 
-    @Test fun explicitPickPromotesAutoAndOnlyMissingAutoExpires() {
+    @Test fun emptyCardClearsBothManualAndAutomaticWork() {
         val base = BodyImportState("b", listOf("a","b"), setOf("a","b"), baselineAtMs = 1)
         val promoted = ImportPlanner.enqueue(base, listOf("b"))
-        assertEquals(listOf("b"), ImportPlanner.absorbListing(promoted, emptyList(), ListingEnd.END, true, 2).queued)
+        val picked = promoted.copy(imported = setOf("x"), failures = mapOf("a" to 2), queuedSizes = mapOf("b" to 32L))
+        assertEquals(picked, ImportPlanner.absorbListing(picked, emptyList(), ListingEnd.INTERRUPTED, true, 2))
+        val empty = ImportPlanner.absorbListing(picked, emptyList(), ListingEnd.END, true, 2)
+        assertEquals(BodyImportState("b", baselineAtMs = empty.baselineAtMs), empty)
     }
 
     @Test fun conflictingKeysAndDuplicateNamesNeverProveDownloaded() {
@@ -273,6 +287,7 @@ class OfflineImportTest {
         store.save(OfflineStore.Record(null, st))
         val changed = ImportPlanner.pinSizes(store.load("cam").state, other)
         assertEquals(listOf("a"), ImportPlanner.plan(changed, other, emptyList()).missing)
+        assertTrue(ImportPlanner.absorbListing(changed, other, ListingEnd.END, true, 8).queued.isEmpty())
         assertEquals(original, ImportPlanner.plan(changed, original, emptyList()).download)
         assertTrue(ImportPlanner.dequeue(changed,listOf("a")).queuedSizes.isEmpty())
     }

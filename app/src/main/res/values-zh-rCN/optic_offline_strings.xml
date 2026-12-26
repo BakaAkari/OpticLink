@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="optic_offline_snapshot">离线 · 卡内 %1$d 张 · 待导入 %2$d</string>
+    <string name="optic_offline_snapshot">离线缓存 %1$d 张 · 未核对 · 待导入 %2$d</string>
     <string name="optic_offline_listing">正在读取卡内目录…</string>
     <string name="optic_offline_importing">正在导入 %1$d/%2$d</string>
     <string name="optic_offline_idle">已连接 · 待导入 %1$d</string>

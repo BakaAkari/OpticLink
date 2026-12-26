@@ -174,7 +174,8 @@ internal object CameraListing {
      * format code, than one read with GetObjectInfo.
      */
     fun sameObject(a: FujiPtp.ObjectInfo, b: FujiPtp.ObjectInfo?): Boolean =
-        b != null && a.slot == b.slot && a.handle == b.handle && a.filename == b.filename && a.captureDate == b.captureDate
+        b != null && a.slot == b.slot && a.handle == b.handle && a.filename == b.filename && a.captureDate == b.captureDate &&
+            (a.size <= 0 || b.size <= 0 || a.size == b.size)
 
     // region Raw and JPEG of one shot
 

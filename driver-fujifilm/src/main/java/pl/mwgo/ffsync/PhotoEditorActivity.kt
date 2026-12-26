@@ -354,7 +354,6 @@ class PhotoEditorActivity : ScreenActivity() {
             contentResolver.delete(uri, null, null)
             throw error
         }
-        if (!intent.getBooleanExtra(STUDIO_COPY, false)) CameraPhotos.addEdit(this, uri, editName(name), taken)
         return uri
     }
 

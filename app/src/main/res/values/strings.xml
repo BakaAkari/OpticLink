@@ -154,7 +154,7 @@
     <string name="optic_nd_edit">Edit</string>
     <string name="optic_gallery_choose_camera">Choose a camera to browse its photos and videos</string>
     <string name="optic_gallery_select">Choose camera</string>
-    <string name="optic_edit_imports">Edit imported photos</string>
+    <string name="optic_edit_imports">Choose photos to edit</string>
     <string name="optic_gallery_no_match">No media matches this filter</string>
     <string name="optic_no_imports">No photos imported from a camera yet</string>
     <string name="optic_viewer_details">Details and more</string>

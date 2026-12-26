@@ -9,7 +9,6 @@ import io.github.bakaakari.lumixlink.protocol.UrlOpener
 import io.github.bakaakari.lumixlink.service.BatchDownloader
 import io.github.bakaakari.lumixlink.service.MediaPublisher
 import io.github.bakaakari.opticlink.api.CameraBrand
-import io.github.bakaakari.opticlink.media.PageMath
 import io.github.bakaakari.opticlink.media.offline.BodyAlbum
 import io.github.bakaakari.opticlink.media.offline.BodyIdentity
 import io.github.bakaakari.opticlink.media.offline.BodyImportState
@@ -22,6 +21,7 @@ import io.github.bakaakari.opticlink.media.offline.RemoteEntry
 import io.github.bakaakari.opticlink.media.offline.UnsafeReason
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import io.github.bakaakari.lumixlink.ui.ThumbLoader
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
@@ -274,7 +274,9 @@ object OfflineImportEngine {
     @Synchronized fun onLumixAlbumListed(session: CameraSession, total: Int, firstPage: List<MediaItem>, force: Boolean = false) {
         if (!::app.isInitialized || session !== LumixHub.session.value) return
         if (lumixJob?.isActive == true && lumixJobSession === session) return
-        val relist = force || lumixJobSession !== session || verified?.first !== session
+        val last = verified?.takeIf { it.first === session }?.second
+        val relist = force || lumixJobSession !== session || last == null || last.size != total ||
+            firstPage.map(::lumixEntry) != last.take(firstPage.size)
         lumixJobSession = session
         lumixJob = scope.launch {
             if (!relist) {
@@ -313,41 +315,58 @@ object OfflineImportEngine {
             }
             val end = listLumix(session, key, resolution.label, total, firstPage)
             LumixHub.log.add("Offline import: ${resolution.label} listed ($end)")
-            drainLumix(key, session)
+            if (end == ListingEnd.END) drainLumix(key, session)
+            else if (session === LumixHub.session.value) {
+                if (syncTarget == key) syncFailed = true
+                lock.withLock {
+                    runtime[key] = rt(key).copy(phase = OfflinePhase.CONNECTED_IDLE)
+                    publish(key)
+                }
+            }
         }
     }
 
     private suspend fun listLumix(session: CameraSession, key: String, label: String, total: Int, firstPage: List<MediaItem>): ListingEnd {
-        // An old listing may contain stale object URLs or a different memory card.
-        val fresh = ArrayList<RemoteEntry>()
-        firstPage.mapTo(fresh, ::lumixEntry)
-        var end = if (!PageMath.hasMore(total, firstPage.size)) ListingEnd.END else ListingEnd.INTERRUPTED
-        var page = PageMath.nextPageIndex(firstPage.size, LUMIX_PAGE).coerceAtLeast(1)
-        while (end == ListingEnd.INTERRUPTED) {
-            if (!lumixLinkUsable(session)) break
-            val items = runCatching { session.upnp.newestPage(total, page, pageSize = LUMIX_PAGE) }.getOrNull() ?: break
-            if (items.isEmpty()) break
-            val entries = items.map(::lumixEntry)
-            fresh += entries
-            page++
-            end = when {
-                !PageMath.hasMore(total, page * LUMIX_PAGE) -> ListingEnd.END
-                else -> ListingEnd.INTERRUPTED
+        val cameraId = LumixHub.activeCamera?.id
+        if (total < 0 || firstPage.size != minOf(total, LUMIX_PAGE)) return ListingEnd.INTERRUPTED
+        val fresh = firstPage.mapTo(ArrayList(), ::lumixEntry)
+        while (fresh.size < total) {
+            if (!lumixLinkUsable(session)) return ListingEnd.INTERRUPTED
+            val remaining = total - fresh.size
+            val count = minOf(remaining, LUMIX_PAGE)
+            val page = runCatching { session.upnp.browse(remaining - count, count) }.getOrNull()
+                ?: return ListingEnd.INTERRUPTED
+            if (page.totalMatches != total || page.items.size != count || page.numberReturned != count)
+                return ListingEnd.INTERRUPTED
+            page.items.asReversed().mapTo(fresh, ::lumixEntry)
+        }
+        if (fresh.distinctBy { it.key }.size != total) return ListingEnd.INTERRUPTED
+        if (total > firstPage.size && runCatching { session.upnp.totalCount() }.getOrNull() != total)
+            return ListingEnd.INTERRUPTED
+        val previous = lock.withLock {
+            if (!lumixLinkUsable(session) || cameraId != LumixHub.activeCamera?.id || _lumixLiveBody.value != key)
+                return ListingEnd.INTERRUPTED
+            val rec = record(key)
+            val now = maxOf(System.currentTimeMillis(), (rec.snapshot?.listedAtMs ?: 0L) + 1)
+            val snap = ImportPlanner.mergeListing(rec.snapshot, key, CameraBrand.LUMIX, label, fresh, ListingEnd.END, now)
+            val st = ImportPlanner.absorbListing(rec.state, fresh, ListingEnd.END, _autoImport.value, now)
+            if (!save(OfflineStore.Record(snap, st))) return ListingEnd.INTERRUPTED
+            waiting.remove(key)
+            verified = session to fresh
+            publish(key)
+            rec.snapshot?.entries.orEmpty()
+        }
+        val live = fresh.mapTo(HashSet()) { it.key }
+        val removed = previous.filter { it.key !in live }
+        if (removed.isNotEmpty()) {
+            withContext(Dispatchers.Main) {
+                LumixHub.forgetCullFlags(removed.mapTo(HashSet()) { cullKey(cameraId, it.key) })
             }
         }
-        if (LumixHub.session.value !== session) return ListingEnd.INTERRUPTED
-        if (fresh.distinctBy { it.key }.size < total) end = ListingEnd.INTERRUPTED
-        verified = session to fresh
-        val now = System.currentTimeMillis()
-        lock.withLock {
-            val rec = record(key)
-            waiting.remove(key)
-            val snap = ImportPlanner.mergeListing(rec.snapshot, key, CameraBrand.LUMIX, label, fresh, end, now)
-            val st = ImportPlanner.absorbListing(rec.state, fresh, end, _autoImport.value, now)
-            if (!save(OfflineStore.Record(snap, st))) return ListingEnd.INTERRUPTED
-            publish(key)
+        if (previous != fresh) {
+            ThumbLoader(app, cameraId ?: key).pruneRemoved(previous.mapNotNull(::lumixItem), fresh.mapNotNull(::lumixItem))
         }
-        return end
+        return ListingEnd.END
     }
 
     private fun lumixLinkUsable(session: CameraSession) =
@@ -507,8 +526,7 @@ object OfflineImportEngine {
     private val fujiSignal = Channel<Unit>(Channel.CONFLATED)
     /** Body whose current PTP session has been taken in, and the listing size seen last. */
     private var fujiSessionBody: String? = null
-    private var fujiListedCount = -1
-    private var fujiListedComplete = false
+    @Volatile private var fujiListed: List<RemoteEntry>? = null
     private var fujiBatch: Set<String> = emptySet()
     @Volatile private var fujiInFlight: List<String>? = null
 
@@ -520,8 +538,7 @@ object OfflineImportEngine {
             val key = fujiSessionBody ?: return
             if (CameraPhotos.downloading || CameraPhotos.reconnecting) return
             fujiSessionBody = null
-            fujiListedCount = -1
-            fujiListedComplete = false
+            fujiListed = null
             fujiBatch = emptySet()
             _liveUnsafe.value = _liveUnsafe.value - CameraBrand.FUJIFILM
             lock.withLock { runtime[key] = Runtime(); publish(key) }
@@ -541,10 +558,17 @@ object OfflineImportEngine {
         }
         if (fujiSessionBody != key) {
             fujiSessionBody = key
-            fujiListedCount = -1
-            fujiListedComplete = false
+            fujiListed = null
             fujiBatch = emptySet()
             lock.withLock { record(key); runtime[key] = Runtime(phase = OfflinePhase.LISTING); publish(key) }
+        }
+        if (!CameraPhotos.listingComplete) {
+            fujiListed = null
+            lock.withLock {
+                runtime[key] = rt(key).copy(phase = OfflinePhase.LISTING)
+                publish(key)
+            }
+            return
         }
         val photos = CameraPhotos.photos(app)
         val onCamera = photos.filter { it.handle != null }
@@ -554,45 +578,46 @@ object OfflineImportEngine {
             return
         }
         _liveUnsafe.value = _liveUnsafe.value - CameraBrand.FUJIFILM
-        val complete = CameraPhotos.listingComplete
+        if (!CameraPhotos.listingComplete || CameraPhotos.state !is CameraPhotos.State.Ready) return
         val entries = onCamera.map { ph ->
             RemoteEntry(ph.key, ph.filename, ph.taken, ph.size, ph.isVideo, ph.isRaw, mapOf("slot" to ph.slot.toString()))
         }
-        val haveLocal = onCamera.filter { complete && it.uri != null }.map { it.key }
+        val haveLocal = onCamera.filter { it.uri != null }.map { it.key }
         val downloading = CameraPhotos.downloading
         lock.withLock {
+            if (!CameraPhotos.listingComplete || CameraPhotos.state !is CameraPhotos.State.Ready ||
+                p.cameraAddress != address || entries.distinctBy { it.key }.size != entries.size) return
             var rec = record(key)
-            if (entries.size != fujiListedCount || complete != fujiListedComplete) {
+            if (entries != fujiListed) {
                 waiting.remove(key)
-                fujiListedCount = entries.size
-                fujiListedComplete = complete
-                val end = if (complete) ListingEnd.END else ListingEnd.INTERRUPTED
-                val now = System.currentTimeMillis()
-                val previous = if (complete) migrateFujiQueue(rec.state, entries) else rec.state
+                fujiListed = entries
+                val end = ListingEnd.END
+                val now = maxOf(System.currentTimeMillis(), (rec.snapshot?.listedAtMs ?: 0L) + 1)
+                val previous = migrateFujiQueue(rec.state, entries)
                 rec = OfflineStore.Record(
                     ImportPlanner.mergeListing(rec.snapshot, key, CameraBrand.FUJIFILM, resolution.label, entries, end, now),
-                    if (complete) ImportPlanner.absorbListing(previous, entries, end, _autoImport.value, now) else previous,
+                    ImportPlanner.absorbListing(previous, entries, end, _autoImport.value, now),
                 )
             }
             val confirmed = haveLocal.filter { it !in rec.state.imported && it !in rec.state.queuedSizes }
-            val matched = onCamera.filter { complete && it.uri != null && it.size > 0 && rec.state.queuedSizes[it.key] == it.size }
+            val matched = onCamera.filter { it.uri != null && it.size > 0 && rec.state.queuedSizes[it.key] == it.size }
             var st = ImportPlanner.markImported(rec.state, confirmed + matched.map { it.key })
             if (!downloading && fujiBatch.isNotEmpty()) {
                 // The batch we started is over: what is still not on the phone failed, unless the link went.
-                val linkLost = !complete || rt(key).paused || CameraPhotos.state !is CameraPhotos.State.Ready
-                fujiBatch.filter { it !in haveLocal }.forEach { st = ImportPlanner.markFailed(st, it, linkLost) }
+                val linkLost = !CameraPhotos.listingComplete || rt(key).paused || CameraPhotos.state !is CameraPhotos.State.Ready
+                fujiBatch.filter { it !in haveLocal && it in st.queued }.forEach { st = ImportPlanner.markFailed(st, it, linkLost) }
                 fujiBatch = emptySet()
             }
             if (rec.state != st || rec.snapshot !== records[key]?.snapshot) {
                 if (!save(rec.copy(state = st))) {
-                    fujiListedCount = -1
+                    fujiListed = null
                     return
                 }
             }
             runtime[key] = rt(key).copy(phase = if (downloading) OfflinePhase.IMPORTING else OfflinePhase.CONNECTED_IDLE)
             publish(key)
         }
-        if (complete && !downloading) drainFuji(key, resolution.label, entries)
+        if (CameraPhotos.listingComplete && !downloading) drainFuji(key, resolution.label, entries)
     }
 
     private suspend fun drainFuji(key: String, label: String, onCamera: List<RemoteEntry>) {
@@ -709,7 +734,7 @@ object OfflineImportEngine {
                 drainLumix(bodyKey, session)
             }
         } else if (fujiSessionBody == bodyKey) {
-            fujiListedCount = -1
+            fujiListed = null
             fujiSignal.trySend(Unit)
         }
     }

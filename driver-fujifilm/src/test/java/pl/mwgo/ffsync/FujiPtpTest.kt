@@ -14,6 +14,35 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 class FujiPtpTest {
+    @Test fun busyAfterSlotSwitchRetriesReadOnly() {
+        var calls = 0
+        FakeCamera { _, _ ->
+            if (++calls == 1) FujiPtp.RC_BUSY to null else FujiPtp.RC_OK to byteArrayOf(1, 0, 0, 0)
+        }.use { camera ->
+            camera.ptp().use { assertArrayEquals(byteArrayOf(1, 0, 0, 0), it.getSearchMode()) }
+        }
+        assertEquals(2, calls)
+    }
+
+    @Test fun invalidHeadersAbortInsteadOfAllocatingOrReusingTheSocket() {
+        for (packet in listOf(ByteArray(12), FujiPtp.container(3, FujiPtp.RC_OK, 17, ByteArray(0)))) {
+            val socket = object : Socket() {
+                override fun getInputStream() = packet.inputStream()
+                override fun getOutputStream() = java.io.ByteArrayOutputStream()
+            }
+            assertTrue(runCatching { FujiPtp.over(socket).getSearchMode() }.exceptionOrNull() is java.io.IOException)
+            assertTrue(socket.isClosed)
+        }
+    }
+
+    @Test fun truncatedListIsNotAnEmptyOrSinglePictureCard() {
+        for (n in listOf(999, -1, 0)) {
+            val data = le(8).putInt(n).putInt(2).array()
+            assertTrue(runCatching { FujiPtp.parseHandles(data) }.exceptionOrNull() is java.io.IOException)
+        }
+        assertTrue(FujiPtp.parseHandles(ByteArray(4)).isEmpty())
+    }
+
 
     @Test
     fun `init packet carries fuji's version, guid and the name`() {

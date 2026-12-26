@@ -160,7 +160,7 @@ class PhotoViewerActivity : ScreenActivity() {
     /** Picture asked for by the caller, opened once it is listed. */
     private var openKey: String? = null
 
-    /** Back from one picture goes to the tiles; only from those does it leave. */
+    /** A tile launched from the host already has a grid beneath it. */
     private val leavePicture = object : androidx.activity.OnBackPressedCallback(true) {
         override fun handleOnBackPressed() = showGrid()
     }
@@ -354,7 +354,6 @@ class PhotoViewerActivity : ScreenActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
-        if (isFinishing) CameraPhotos.closeIfIdle()
         binding.pager.children.forEach { (binding.pager.getChildViewHolder(it) as? Page)?.releaseRegion() }
         decoder.shutdownNow()
         exporter.shutdown()
@@ -799,9 +798,8 @@ class PhotoViewerActivity : ScreenActivity() {
         }
     }
 
-    /** Back to the home screen: releases idle Wi-Fi immediately so Remote Shutter re-arms fast. */
+    /** The host owns the Wi-Fi session across gallery navigation. */
     private fun openHome() {
-        CameraPhotos.closeIfIdle()
         if (home) {
             OpticFujiRoutes.openShutter(this)
         } else {
@@ -1821,6 +1819,10 @@ class PhotoViewerActivity : ScreenActivity() {
 
     /** From the picture to the tiles, the tiles growing into place around it. */
     private fun showGrid() {
+        if (intent.hasExtra(EXTRA_KEY)) {
+            finish()
+            return
+        }
         if (binding.grid.visibility == View.VISIBLE) return
         val key = currentPhoto()?.key
         // On its side the screen is wide enough for four tiles from the start.

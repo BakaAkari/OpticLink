@@ -46,7 +46,31 @@ class FujiPtp private constructor(private val socket: Socket) {
     /** Every operation and its answer, for the log. */
     var trace: ((String) -> Unit)? = null
 
+    // Switching cards can acknowledge the write before the new directory is readable.
+    // Only replay idempotent queries. Never repeat a shutter, delete or property write.
     fun transact(code: Int, vararg params: Int, out: ByteArray? = null): Response {
+        val retry = out == null && when (code) {
+            OC_FUJI_EXTENSION_INFO, OC_FUJI_EXTENSION_THUMB, OC_FUJI_IMPORT_FOLDERS,
+            OC_FUJI_GET_SEARCH_MODE, OC_FUJI_IMPORT_DATES, OC_GET_OBJECT_INFO,
+            OC_GET_OBJECT_PROP_VALUE -> true
+            OC_GET_DEVICE_PROP_VALUE -> params.firstOrNull() in listOf(DPC_OBJECT_COUNT, DPC_OBJECT_HANDLES, DPC_UNKNOWN_D22B)
+            else -> false
+        }
+        var tries = 0
+        while (true) {
+            val result = try {
+                exchange(code, params, out)
+            } catch (error: IOException) {
+                abort()
+                throw error
+            }
+            if (!retry || result.code != RC_BUSY) return result
+            if (++tries >= 8) throw IOException("Camera still busy reading 0x${code.toString(16)}")
+            Thread.sleep(minOf(tries * 100L, 500L))
+        }
+    }
+
+    private fun exchange(code: Int, params: IntArray, out: ByteArray?): Response {
         val id = transaction++
         trace?.invoke("-> 0x%04X %s%s".format(code, params.joinToString(" ") { "0x%X".format(it) }, out?.let { " +${it.size} B" } ?: ""))
         output.write(command(CONTAINER_COMMAND, code, id, params))
@@ -60,7 +84,12 @@ class FujiPtp private constructor(private val socket: Socket) {
             val length = readU32()
             val type = readU16()
             val responseCode = readU16()
-            readU32()
+            val replyId = readU32()
+            if (length !in HEADER..(HEADER + 32 * CHUNK) || replyId != id ||
+                type !in CONTAINER_DATA..CONTAINER_RESPONSE ||
+                (type == CONTAINER_DATA && responseCode != code) ||
+                (type == CONTAINER_RESPONSE && (length - HEADER) % 4 != 0)
+            ) throw IOException("Invalid PTP frame len=$length type=$type reply=$replyId expected=$id")
             val body = ByteArray(length - HEADER).also { input.readFully(it) }
             when (type) {
                 CONTAINER_DATA -> {
@@ -130,10 +159,11 @@ class FujiPtp private constructor(private val socket: Socket) {
             if (response.code == RC_OK && response.data.isNotEmpty()) {
                 return response.data[0].toInt() and 0xFF
             }
-            if (response.code != RC_BUSY) return null
+            if (response.code == RC_OPERATION_NOT_SUPPORTED || response.code == 0x200A) return null
+            if (response.code != RC_BUSY) throw IOException("Cannot verify card configuration")
             if (attempt + 1 < maxRetries && retryDelayMs > 0) Thread.sleep(retryDelayMs)
         }
-        return null
+        throw IOException("Camera busy reporting card configuration")
     }
 
     /**
@@ -691,10 +721,12 @@ class FujiPtp private constructor(private val socket: Socket) {
 
         /** A PTP array: a uint32 count, then that many uint32 values. */
         fun parseHandles(data: ByteArray): List<Int> {
-            if (data.size < 4) return emptyList()
+            if (data.isEmpty()) return emptyList()
+            if (data.size < 4) throw IOException("Incomplete PTP array")
             val buffer = le(data)
             val count = buffer.int
-            return List(minOf(count, buffer.remaining() / 4)) { buffer.int }
+            if (count < 0 || buffer.remaining().toLong() != count * 4L) throw IOException("Incomplete PTP array ($count entries, ${data.size} bytes)")
+            return List(count) { buffer.int }
         }
 
         fun parseObjectInfo(handle: Int, data: ByteArray, slot: Int = 0): ObjectInfo {

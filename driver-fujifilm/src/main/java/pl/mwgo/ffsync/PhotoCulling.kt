@@ -116,6 +116,13 @@ object PhotoCulling {
         next
     }
 
+    fun retainCard(context: Context, address: String, present: Set<String>) = synchronized(this) {
+        ensureLoadedLocked(context)
+        if (address.isNotEmpty() && flags.keys.removeAll { it.startsWith("$address|") && it !in present }) {
+            persistLocked(context)
+        }
+    }
+
     fun snapshot(context: Context): Map<String, Flag> = synchronized(this) {
         ensureLoadedLocked(context)
         LinkedHashMap(flags)

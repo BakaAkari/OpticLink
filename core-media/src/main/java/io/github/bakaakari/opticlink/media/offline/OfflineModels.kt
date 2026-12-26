@@ -25,7 +25,7 @@ data class BodySnapshot(
     val label: String,
     val entries: List<RemoteEntry>,
     val listedAtMs: Long,
-    /** Whether [entries] once covered the whole card (an interrupted relisting keeps the older tail). */
+    /** Whether the latest listing was verified to completion. */
     val complete: Boolean,
 )
 
@@ -53,9 +53,6 @@ data class LocalFile(val name: String, val sizeBytes: Long, val inBodyAlbum: Boo
 enum class ListingEnd {
     /** Paged to the oldest file: the listing is the whole card. */
     END,
-
-    /** Stopped on a page of already-known keys while the stored snapshot was complete. */
-    KNOWN_TAIL,
 
     /** Cut short (link lost, cancelled): only the newest part is fresh. */
     INTERRUPTED,

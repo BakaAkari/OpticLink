@@ -1,9 +1,6 @@
 package io.github.bakaakari.opticlink.ui
 
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import android.os.Build
-import android.util.Size
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -74,7 +71,8 @@ import io.github.bakaakari.opticlink.design.components.TelemetryChip
 import io.github.bakaakari.opticlink.design.theme.LocalBrandPalette
 import io.github.bakaakari.opticlink.design.theme.OpticColors
 import io.github.bakaakari.opticlink.media.PageMath
-import io.github.bakaakari.opticlink.media.UnifiedLocalGallery
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import io.github.bakaakari.opticlink.media.UnifiedLocalItem
 import io.github.bakaakari.opticlink.offline.OfflineImportEngine
 import io.github.bakaakari.opticlink.offline.OfflinePhase
@@ -97,7 +95,6 @@ fun OpticGalleryScreen(
     activeBrand: CameraBrand,
     fujiTick: Int,
     requestWifi: (String?) -> Unit,
-    onEditImports: () -> Unit,
     onChooseCamera: (() -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
@@ -113,7 +110,24 @@ fun OpticGalleryScreen(
                 FujiCardGalleryBody(requestWifi, fujiTick = fujiTick, modifier = Modifier.weight(1f))
             else -> LumixCardGalleryBody(requestWifi, Modifier.weight(1f))
         }
-        TextButton(onClick = onEditImports, modifier = Modifier.align(Alignment.CenterHorizontally)) {
+        val context = LocalContext.current
+        val scope = rememberCoroutineScope()
+        var editing by remember { mutableStateOf<List<UnifiedLocalItem>>(emptyList()) }
+        val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+            scope.launch {
+                editing = withContext(Dispatchers.IO) {
+                    uris.distinct().mapIndexed { index, uri ->
+                        val name = runCatching {
+                            context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
+                                ?.use { if (it.moveToFirst()) it.getString(0) else null }
+                        }.getOrNull() ?: "Photo-$index.jpg"
+                        UnifiedLocalItem(index.toLong(), uri, name)
+                    }
+                }
+            }
+        }
+        if (editing.isNotEmpty()) OpticPhotoStudio(editing, 0) { editing = emptyList() }
+        TextButton(onClick = { picker.launch(arrayOf("image/*", "video/*")) }, modifier = Modifier.align(Alignment.CenterHorizontally)) {
             Text(stringResource(R.string.optic_edit_imports), color = OpticColors.TextSecondary)
         }
     }
@@ -146,7 +160,10 @@ private fun FujiCardGalleryBody(
     val queuedKeys = remember(body?.queued) { body?.queued?.toHashSet() ?: emptySet() }
     val selected = remember(bodyKey) { mutableStateMapOf<String, Boolean>() }
 
-    var slotFilter by remember { mutableIntStateOf(0) } // 0 = all, 1 = slot 1, 2 = slot 2
+    LaunchedEffect(photos) {
+        selected.keys.retainAll(photos.mapTo(HashSet()) { it.key })
+    }
+    var slotFilter by remember(bodyKey) { mutableIntStateOf(0) } // 0 = all, 1 = slot 1, 2 = slot 2
     var pickedOnly by remember { mutableStateOf(false) }
     var filmFilter by remember { mutableStateOf<String?>(null) }
 
@@ -518,8 +535,11 @@ private fun LumixCardGalleryBody(
         else OfflineImportEngine.onLumixAlbumListed(active, total, items)
     }
 
+    LaunchedEffect(bodyKey, body?.entries, body?.complete) {
+        if (body?.complete == true) selected.keys.retainAll(body.entries.mapTo(HashSet()) { it.key })
+    }
     val warmItems = remember(body?.entries, body?.phase, items, session) {
-        if (session != null && body != null && body.entries.size > items.size && body.complete && body.phase == OfflinePhase.CONNECTED_IDLE)
+        if (session != null && body != null && body.entries.size == total && body.entries.size > items.size && body.complete && body.phase == OfflinePhase.CONNECTED_IDLE && body.entries.take(items.size).map { it.key } == items.map(OfflineImportEngine::lumixKey))
             body.entries.mapNotNull(OfflineImportEngine::lumixItem) else items
     }
     WarmAlbumTiles(warmItems, session, dl.active || loading || listFailed || session !== lumixListedFor)
@@ -785,162 +805,6 @@ private fun LumixCardGalleryBody(
 }
 
 @Composable
-internal fun ImportedPhotoEditorPicker(
-    refreshKey: Int,
-    modifier: Modifier = Modifier,
-) {
-    val context = LocalContext.current
-    val palette = LocalBrandPalette.current
-    var items by remember { mutableStateOf<List<UnifiedLocalItem>>(emptyList()) }
-    var loaded by remember { mutableStateOf(false) }
-    var brandFilter by remember { mutableStateOf<CameraBrand?>(null) }
-    val thumbs = remember { mutableStateMapOf<Long, Bitmap>() }
-    val selected = remember { mutableStateMapOf<Long, Boolean>() }
-    var studioAt by remember { mutableStateOf<Pair<List<UnifiedLocalItem>, Int>?>(null) }
-    var studioReturns by remember { mutableIntStateOf(0) }
-
-    LaunchedEffect(refreshKey, studioReturns) {
-        items = withContext(Dispatchers.IO) { UnifiedLocalGallery.queryImportedMedia(context) }
-        loaded = true
-        val ids = items.mapTo(HashSet()) { it.id }
-        selected.keys.filter { it !in ids }.forEach { selected.remove(it) }
-    }
-
-    val filtered = remember(items, brandFilter) {
-        if (brandFilter == null) items else items.filter { it.brand == brandFilter }
-    }
-
-    Column(
-        modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            FilterPill("${stringResource(R.string.optic_gallery_all)} (${items.size})", brandFilter == null, palette.primary) { brandFilter = null }
-            FilterPill("FUJI", brandFilter == CameraBrand.FUJIFILM, OpticColors.Emerald) {
-                brandFilter = if (brandFilter == CameraBrand.FUJIFILM) null else CameraBrand.FUJIFILM
-            }
-            FilterPill("LUMIX", brandFilter == CameraBrand.LUMIX, OpticColors.CrimsonBright) {
-                brandFilter = if (brandFilter == CameraBrand.LUMIX) null else CameraBrand.LUMIX
-            }
-        }
-
-        val selecting = selected.isNotEmpty()
-        if (selecting) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(OpticColors.SurfaceElevated)
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(
-                    stringResource(R.string.optic_media_selected, selected.size),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = OpticColors.TextPrimary,
-                    modifier = Modifier.weight(1f),
-                )
-                TelemetryChip(text = stringResource(R.string.optic_action_cancel), color = OpticColors.TextSecondary, onClick = { selected.clear() })
-                TelemetryChip(
-                    text = stringResource(R.string.optic_media_share_n, selected.size),
-                    color = palette.primary,
-                    accentBackground = palette.primary.copy(alpha = 0.16f),
-                    onClick = { shareOriginals(context, items.filter { selected[it.id] == true }) },
-                )
-            }
-        }
-
-        if (!loaded) {
-            Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(color = palette.primary, strokeWidth = 2.5.dp)
-            }
-        } else if (filtered.isEmpty()) {
-            EmptyGalleryCard(
-                message = stringResource(if (items.isEmpty()) R.string.optic_no_imports else R.string.optic_gallery_no_match),
-                modifier = Modifier.weight(1f),
-            )
-        } else {
-            LazyVerticalGrid(
-                columns = GridCells.Fixed(3),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                contentPadding = PaddingValues(bottom = 104.dp),
-                modifier = Modifier.weight(1f),
-            ) {
-                itemsIndexed(filtered, key = { _, item -> item.id }) { _, item ->
-                    val bmp = thumbs[item.id]
-                    LaunchedEffect(item.id) {
-                        if (bmp != null) return@LaunchedEffect
-                        val loaded = withContext(Dispatchers.IO) { loadLocalThumb(context, item) }
-                        if (loaded != null) thumbs[item.id] = loaded
-                    }
-                    val isSelected = selected[item.id] == true
-                    Box(
-                        modifier = Modifier
-                            .aspectRatio(1f)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(OpticColors.SurfaceElevated)
-                            .combinedClickable(
-                                onLongClick = { selected[item.id] = true },
-                                onClick = {
-                                    when {
-                                        selecting -> if (isSelected) selected.remove(item.id) else selected[item.id] = true
-                                        item.isVideo -> context.startActivity(VideoPlayerActivity.intent(context, item.uri))
-                                        else -> studioAt = filtered to filtered.indexOfFirst { it.id == item.id }.coerceAtLeast(0)
-                                    }
-                                },
-                            ),
-                    ) {
-                        if (bmp != null) {
-                            Image(
-                                bitmap = bmp.asImageBitmap(),
-                                contentDescription = item.name,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize(),
-                            )
-                        }
-                        item.brand?.let { brand ->
-                            BadgePill(brand.shortCode, Modifier.align(Alignment.BottomStart).padding(5.dp))
-                        }
-                        if (item.isVideo) {
-                            BadgePill("VID", Modifier.align(Alignment.TopEnd).padding(5.dp))
-                        } else if (item.isRaw) {
-                            BadgePill("RAW", Modifier.align(Alignment.TopEnd).padding(5.dp))
-                        }
-                        if (isSelected) {
-                            Box(
-                                Modifier
-                                    .fillMaxSize()
-                                    .background(palette.primary.copy(alpha = 0.22f))
-                                    .border(2.dp, palette.primary, RoundedCornerShape(8.dp)),
-                            )
-                            Icon(OpticIcons.StarFilled, null, tint = palette.primary, modifier = Modifier.align(Alignment.TopStart).padding(5.dp).size(14.dp))
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    studioAt?.let { (album, start) ->
-        OpticPhotoStudio(
-            items = album,
-            startIndex = start,
-            onDismiss = {
-                studioAt = null
-                studioReturns++
-            },
-        )
-    }
-}
-
-@Composable
 private fun FilterPill(
     label: String,
     active: Boolean,
@@ -1015,13 +879,3 @@ private fun EmptyGalleryCard(
         }
     }
 }
-
-private fun loadLocalThumb(context: android.content.Context, item: UnifiedLocalItem): Bitmap? = runCatching {
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-        context.contentResolver.loadThumbnail(item.uri, Size(256, 256), null)
-    } else {
-        context.contentResolver.openInputStream(item.uri)?.use { stream ->
-            BitmapFactory.decodeStream(stream, null, BitmapFactory.Options().apply { inSampleSize = 4 })
-        }
-    }
-}.getOrNull()

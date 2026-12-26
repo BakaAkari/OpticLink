@@ -4,7 +4,6 @@ import android.annotation.SuppressLint
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothManager
 import android.bluetooth.le.ScanCallback
-import android.bluetooth.le.ScanFilter
 import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
 import android.content.Context
@@ -118,11 +117,11 @@ suspend fun FujifilmCamera.scanAwake(context: Context, address: String): Boolean
     val results = Channel<ScanResult>(Channel.BUFFERED)
     val callback = object : ScanCallback() {
         override fun onScanResult(callbackType: Int, result: ScanResult) {
-            results.trySend(result)
+            if (result.device.address.equals(target, true)) results.trySend(result)
         }
 
         override fun onBatchScanResults(batch: MutableList<ScanResult>) {
-            batch.forEach { results.trySend(it) }
+            batch.forEach { onScanResult(ScanSettings.CALLBACK_TYPE_ALL_MATCHES, it) }
         }
 
         override fun onScanFailed(errorCode: Int) {
@@ -130,13 +129,14 @@ suspend fun FujifilmCamera.scanAwake(context: Context, address: String): Boolean
             results.close()
         }
     }
-    val filters = listOf(ScanFilter.Builder().setDeviceAddress(target).build())
+    // Some Android controllers filter by the over-the-air address before resolving
+    // a bonded device's identity. Match the framework-resolved address instead.
     val settings = ScanSettings.Builder()
         .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
         .setCallbackType(ScanSettings.CALLBACK_TYPE_ALL_MATCHES)
         .also(::preferPassive)
         .build()
-    if (runCatching { scanner.startScan(filters, settings, callback) }.isFailure) {
+    if (runCatching { scanner.startScan(null, settings, callback) }.isFailure) {
         Diagnostics.note("Fuji awake scan did not start")
         return false
     }

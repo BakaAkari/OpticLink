@@ -26,25 +26,12 @@ object ImportPlanner {
         end: ListingEnd,
         nowMs: Long,
     ): BodySnapshot {
-        val freshKeys = fresh.mapTo(HashSet()) { it.key }
-        val entries = if (end == ListingEnd.END || old == null) {
-            fresh.distinctBy { it.key }
-        } else {
-            fresh.distinctBy { it.key } + old.entries.filter { it.key !in freshKeys }
-        }
-        val complete = end == ListingEnd.END || (old?.complete == true)
-        return BodySnapshot(bodyKey, brand, label, entries, nowMs, complete)
+        if (end != ListingEnd.END && old != null) return old.copy(complete = false)
+        return BodySnapshot(bodyKey, brand, label, fresh.distinctBy { it.key }, nowMs, end == ListingEnd.END)
     }
 
-    /** Lumix paging may stop on a page holding nothing new once a complete snapshot and baseline exist. */
-    fun canStopPaging(page: List<RemoteEntry>, state: BodyImportState, oldSnapshotComplete: Boolean): Boolean =
-        oldSnapshotComplete && state.baselineAtMs != null && page.isNotEmpty() && page.all { it.key in state.knownKeys }
-
-    /**
-     * Folds a listing into the ledger. Before any baseline, a complete listing becomes the baseline
-     * and nothing is queued. After it, unseen keys are new shots: queued when [autoImport] is on.
-     * An authoritative [ListingEnd.END] listing only retires missing automatic work. A card swap must preserve explicit picks.
-     */
+    /** A verified directory supersedes both manual and automatic selections. An
+     * interrupted read says nothing about absence and must never start a transfer. */
     fun absorbListing(
         state: BodyImportState,
         listed: List<RemoteEntry>,
@@ -52,28 +39,29 @@ object ImportPlanner {
         autoImport: Boolean,
         nowMs: Long,
     ): BodyImportState {
-        val listedKeys = listed.mapTo(LinkedHashSet()) { it.key }
-        val pending = if (end == ListingEnd.END && state.autoQueued.isNotEmpty()) {
-            dequeue(state, state.autoQueued - listedKeys)
-        } else state
-        if (state.baselineAtMs == null) {
-            val known = state.knownKeys + listedKeys
-            return if (end == ListingEnd.END) {
-                pending.copy(knownKeys = listedKeys, baselineAtMs = nowMs)
-            } else {
-                state.copy(knownKeys = known)
-            }
+        if (end != ListingEnd.END) return state
+        val byKey = listed.associateBy { it.key }
+        val current = byKey.keys
+        val retained = state.queued.filter { key ->
+            val item = byKey[key] ?: return@filter false
+            val size = state.queuedSizes[key]
+            size == null || item.sizeBytes <= 0 || item.sizeBytes == size
         }
-        val fresh = listed.filter { it.key !in state.knownKeys && it.key !in state.imported && it.key !in state.queued }
-            .map { it.key }
-        var queued = pending.queued
-        var auto = pending.autoQueued
-        if (autoImport && fresh.isNotEmpty()) {
-            queued = queued + fresh
-            auto = auto + fresh
-        }
-        val known = state.knownKeys + listedKeys
-        return pending.copy(queued = queued, autoQueued = auto, knownKeys = known)
+        val selected = retained.toHashSet()
+        // A completely different card is a new baseline, not a burst of new captures.
+        val baseline = state.baselineAtMs == null || (state.knownKeys.isNotEmpty() && current.none { it in state.knownKeys })
+        val newShots = if (!baseline && autoImport) current.filter {
+            it !in state.knownKeys && it !in state.imported && it !in state.queued
+        } else emptyList()
+        return state.copy(
+            queued = retained + newShots,
+            autoQueued = state.autoQueued.intersect(selected) + newShots,
+            imported = state.imported.intersect(current),
+            knownKeys = current.toSet(),
+            baselineAtMs = if (baseline) nowMs else state.baselineAtMs,
+            failures = state.failures.filterKeys { it in selected },
+            queuedSizes = state.queuedSizes.filterKeys { it in selected },
+        )
     }
 
     fun plan(state: BodyImportState, onCamera: List<RemoteEntry>, local: List<LocalFile>): ImportPlan {

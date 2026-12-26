@@ -22,7 +22,7 @@ class FujiQueueMigrationTest {
     @Test fun ambiguousOldPickDoesNotFetchBothAsNew() {
         val live = listOf(shot(1), shot(2))
         val st = ImportPlanner.absorbListing(migrateFujiQueue(legacy, live), live, ListingEnd.END, true, 2)
-        assertEquals(legacy.queued, st.queued)
+        assertTrue(st.queued.isEmpty())
         assertTrue(ImportPlanner.plan(st, live, emptyList()).download.isEmpty())
     }
 }

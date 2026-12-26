@@ -148,7 +148,7 @@
     <string name="optic_nd_edit">重算</string>
     <string name="optic_gallery_choose_camera">选择相机后浏览机身照片和视频</string>
     <string name="optic_gallery_select">选择相机</string>
-    <string name="optic_edit_imports">编辑已导入照片</string>
+    <string name="optic_edit_imports">从手机选图编辑</string>
     <string name="optic_gallery_no_match">没有符合筛选条件的影像</string>
     <string name="optic_no_imports">还没有从相机导入的照片</string>
     <string name="optic_viewer_details">照片详情与更多操作</string>
