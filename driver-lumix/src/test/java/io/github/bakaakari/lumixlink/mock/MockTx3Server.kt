@@ -72,6 +72,8 @@ class MockTx3Server(
     private val accessMode: String = "remote",
     private val emptyCardReturns701: Boolean = false,
     private val requirePlayForBrowse: Boolean = false,
+    private val cardState: String = "set",
+    private val reportedCount: (() -> Int)? = null,
     private val unavailableBrowses: Int = 0,
     private val log: (String) -> Unit = {},
 ) {
@@ -277,7 +279,7 @@ class MockTx3Server(
     private fun stateXml(): String {
         val remain = (512 - photos.size).coerceAtLeast(0)
         return "<state><batt>3/3</batt><cammode>$camMode</cammode><remaincapacity>$remain</remaincapacity>" +
-            "<sdcardstatus>write_enable</sdcardstatus><sd_memory>set</sd_memory><rec>${if (recording) "on" else "off"}</rec>" +
+            "<sdcardstatus>write_enable</sdcardstatus><sd_memory>$cardState</sd_memory><rec>${if (recording) "on" else "off"}</rec>" +
             "<focal>${focalMm()}</focal><version>DC-TX3 mock 1.0</version></state>"
     }
 
@@ -302,7 +304,7 @@ class MockTx3Server(
                 }
             }
             "getstate" -> ok(stateXml())
-            "get_content_info" -> ok("<total_content_number>${photos.size}</total_content_number>")
+            "get_content_info" -> ok("<total_content_number>${reportedCount?.invoke() ?: photos.size}</total_content_number>")
             "camcmd" -> when (value) {
                 "playmode" -> { camMode = "play"; stopStream(); ok() }
                 "recmode" -> { camMode = "rec"; ok() }

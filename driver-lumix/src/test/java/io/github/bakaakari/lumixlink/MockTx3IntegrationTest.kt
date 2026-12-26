@@ -126,6 +126,25 @@ class MockTx3IntegrationTest {
         }
     }
 
+    @Test fun lastZeroCannotEraseAnEarlierPositiveCount() {
+        val counts = java.util.concurrent.atomic.AtomicInteger(2)
+        withGallery(MockTx3Server(initialPhotos = 0, emptyCardReturns701 = true, reportedCount = { counts.getAndDecrement() })) { session ->
+            assertTrue(runCatching { session.firstMediaPage(50) }.exceptionOrNull() is DirectoryUnavailable)
+        }
+    }
+
+    @Test fun noCardIsNotAnEmptyCard() {
+        withGallery(MockTx3Server(initialPhotos = 0, emptyCardReturns701 = true, cardState = "unset")) { session ->
+            assertTrue(runCatching { session.firstMediaPage(50) }.exceptionOrNull() is java.io.IOException)
+        }
+    }
+
+    @Test fun firstPageMustMatchCgiTotal() {
+        withGallery(MockTx3Server(initialPhotos = 4, reportedCount = { 3 })) { session ->
+            assertTrue(runCatching { session.firstMediaPage(50) }.exceptionOrNull() is java.io.IOException)
+        }
+    }
+
     @Test fun tailFirstBrowseNewestFirst() {
         val total = upnp.totalCount()
         assertEquals(60, total)

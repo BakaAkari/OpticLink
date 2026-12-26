@@ -134,7 +134,9 @@ class LumixUpnpBrowser(
             }
             if (code !in 200..299) throw IOException("CDS Browse HTTP $code")
             val result = parseSoapResponse(text)
-            if (result.numberReturned > 0 && result.items.isEmpty()) throw IOException("No readable media entries")
+            if (result.numberReturned != result.items.size || result.totalMatches < result.numberReturned ||
+                result.numberReturned > count || (result.numberReturned > 0 && start > result.totalMatches - result.numberReturned))
+                throw IOException("Inconsistent CDS directory counts")
             log("UPnP Browse start=$start count=$count ← ${result.numberReturned}/${result.totalMatches}")
             return result
         } finally {

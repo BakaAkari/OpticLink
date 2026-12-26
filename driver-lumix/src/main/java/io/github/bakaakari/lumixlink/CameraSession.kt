@@ -78,25 +78,38 @@ class CameraSession(
     /** A cached play state does not mean TX3 has published its media directory yet. */
     suspend fun firstMediaPage(pageSize: Int): Pair<Int, List<MediaItem>> {
         ensureMode("play", force = true)
+        var consistentZero = true
+        var confirmedEmptyPages = 0
+        var sawMedia = false
         repeat(3) { attempt ->
             if (attempt > 0) delay(450L * attempt)
             val count = client.getContentInfo().takeIf { it.ok }?.let { LumixWifiClient.parseContentCount(it.body) }
             log("Gallery playback attempt=${attempt + 1}, media count=${count ?: "unknown"}")
+            consistentZero = consistentZero && count == 0
             try {
                 val total = count?.takeIf { it > 0 } ?: upnp.totalCount()
                 if (total > 0) {
-                    val items = upnp.newestPage(total, 0, pageSize)
-                    if (items.isNotEmpty()) return total to items
-                } else if (attempt > 0) {
-                    return 0 to emptyList()
+                    consistentZero = false
+                    sawMedia = true
+                    val size = minOf(total, pageSize)
+                    val page = upnp.browse(total - size, size)
+                    if (page.totalMatches == total && page.numberReturned == size && page.items.size == size)
+                        return total to page.items.asReversed()
+                } else if (total == 0) {
+                    confirmedEmptyPages++
                 }
             } catch (missing: DirectoryUnavailable) {
-                // A 701 alone never establishes that the card is empty.
-                if (count == 0 && attempt == 2) return 0 to emptyList()
-                if (attempt == 2) throw missing
+                if (attempt == 2 && !consistentZero) throw missing
             }
         }
-        throw IOException("Camera reported media but sent no items")
+        // TX3 reports 701 for an empty card. Never prune on a trailing zero,
+        // an unmounted card or a transition out of playback.
+        if (!sawMedia && (consistentZero || confirmedEmptyPages == 3)) {
+            val state = client.getState()
+            log("Empty album check: mode=${state?.camMode}, card=${state?.sdMemory}")
+            if (state?.camMode == "play" && state.sdMemory == "set") return 0 to emptyList()
+        }
+        throw IOException("Camera directory not confirmed")
     }
 
     /** Independent ~0.8 Hz keep-alive via plain `mode=getstate`; [onLost] after 5 consecutive misses. */
