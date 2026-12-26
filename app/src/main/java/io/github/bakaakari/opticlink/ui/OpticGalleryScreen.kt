@@ -725,12 +725,20 @@ private fun LumixCardGalleryBody(
                     var bmp by remember(item, thumbLoader) { mutableStateOf(thumbLoader.cached(item)) }
                     var failed by remember(item, thumbLoader) { mutableStateOf(false) }
                     var retry by remember(item, thumbLoader) { mutableIntStateOf(0) }
-                    LaunchedEffect(item, thumbLoader, retry) {
+                    LaunchedEffect(item, thumbLoader, retry, dl.active) {
                         if (bmp != null) return@LaunchedEffect
                         val active = session ?: return@LaunchedEffect
                         failed = false
-                        bmp = thumbLoader.tile(item, active.opener)
-                        failed = bmp == null
+                        // TX3 can drop a tile request while entering playback or importing.
+                        // Retry visible cells only, releasing the loader slot during backoff.
+                        if (dl.active) return@LaunchedEffect
+                        for (backoff in listOf(0L, 250L, 750L)) {
+                            kotlinx.coroutines.delay(backoff)
+                            if (LumixHub.session.value !== active) return@LaunchedEffect
+                            bmp = thumbLoader.tile(item, active.opener)
+                            if (bmp != null) return@LaunchedEffect
+                        }
+                        failed = true
                     }
                     val flag = cullFlags[flagKey(item)] ?: CullFlag.NONE
                     val entryKey = OfflineImportEngine.lumixKey(item)
